@@ -27,3 +27,14 @@ libc = "0.2.191"
 [profile.release]
 strip = true
 lto = "thin"
+
+[profile.dev]
+debug = "line-tables-only"  # Chỉ giữ tên file và số dòng cho backtrace, bỏ qua thông tin biến
+split-debuginfo = "unpacked" # Tăng tốc độ linking (hỗ trợ tốt trên macOS, Linux, Windows)
+incremental = true          # Chỉ biên dịch lại phần code thay đổi (mặc định là true)
+
+# Tối ưu các thư viện bên ngoài (dependencies) để chạy app/test nhanh hơn
+# Chỉ biên dịch 1 lần duy nhất trừ khi bạn đổi phiên bản thư viện
+[profile.dev.package."*"]
+opt-level = 2
+debug = false               # Không cần debug info cho thư viện ngoài
