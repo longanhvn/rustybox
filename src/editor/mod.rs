@@ -28,6 +28,7 @@ pub struct Editor {
     pub font_size: f32,
     pub word_wrap: bool,
     pub show_search: bool,
+    pub focus_search: bool,
     pub search_query: String,
     pub search_matches: usize,
     pub active_match_idx: usize,
@@ -48,6 +49,7 @@ impl Default for Editor {
             font_size: 13.0,
             word_wrap: false,
             show_search: false,
+            focus_search: false,
             search_query: String::new(),
             search_matches: 0,
             active_match_idx: 0,
@@ -88,8 +90,11 @@ impl Editor {
         let target = self
             .remote_label
             .as_deref()
-            .unwrap_or("Local Disk");
-        self.status = Some(format!("Saved successfully to {}!", target));
+            .unwrap_or(tr(self.language, "Local Disk", "Ổ đĩa cục bộ"));
+        self.status = Some(match self.language {
+            AppLanguage::English => format!("Saved successfully to {}!", target),
+            AppLanguage::Vietnamese => format!("Đã lưu thành công vào {}!", target),
+        });
     }
 
     pub fn update_search(&mut self) {
@@ -135,9 +140,19 @@ impl Editor {
         if count > 0 {
             let replacement = " ".repeat(spaces_per_tab);
             self.content = self.content.replace('\t', &replacement);
-            self.status = Some(format!("Cleaned {} Tab(s) → {} spaces!", count, spaces_per_tab));
+            self.status = Some(match self.language {
+                AppLanguage::English => format!("Cleaned {} Tab(s) → {} spaces!", count, spaces_per_tab),
+                AppLanguage::Vietnamese => format!("Đã đổi {} ký tự Tab → {} dấu cách!", count, spaces_per_tab),
+            });
         } else {
-            self.status = Some("No tabs found (file is clean)".to_string());
+            self.status = Some(
+                tr(
+                    self.language,
+                    "No tabs found (file is clean)",
+                    "Không có ký tự Tab nào (tệp đã chuẩn)",
+                )
+                .to_string(),
+            );
         }
         count
     }
@@ -156,6 +171,9 @@ impl Editor {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
             self.show_search = !self.show_search;
+            if self.show_search {
+                self.focus_search = true;
+            }
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3)) {
             self.next_match();
@@ -164,9 +182,11 @@ impl Editor {
             self.prev_match();
         }
 
-        // Close on Esc if no search bar open
+        // Layered Escape inside editor: unsaved prompt -> search bar -> editor window
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            if self.show_search {
+            if self.show_unsaved_confirm {
+                self.show_unsaved_confirm = false;
+            } else if self.show_search {
                 self.show_search = false;
             } else if self.is_dirty() {
                 self.show_unsaved_confirm = true;
@@ -181,10 +201,18 @@ impl Editor {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled".to_string());
+            .unwrap_or_else(|| tr(self.language, "Untitled", "Chưa đặt tên").to_string());
 
-        let dirty_suffix = if self.is_dirty() { " ● (Unsaved)" } else { "" };
-        let window_title = format!("📝 Quick Editor — {}{}", file_name, dirty_suffix);
+        let lang = self.language;
+        let dirty_suffix = if self.is_dirty() {
+            tr(lang, " ● (Unsaved)", " ● (Chưa lưu)")
+        } else {
+            ""
+        };
+        let window_title = match lang {
+            AppLanguage::English => format!("📝 Quick Editor — {}{}", file_name, dirty_suffix),
+            AppLanguage::Vietnamese => format!("📝 Trình sửa nhanh — {}{}", file_name, dirty_suffix),
+        };
 
         let screen = ctx.screen_rect();
         let fixed_h = (screen.height() * 0.80).max(300.0);
@@ -193,7 +221,6 @@ impl Editor {
 
         let mut window_open = self.open;
         let mut request_close = false;
-        let lang = self.language;
 
         egui::Window::new(window_title)
             .id(egui::Id::new("builtin_quick_code_editor_window"))
@@ -221,6 +248,9 @@ impl Editor {
 
                     if ui.button(tr(lang, "🔍 Find (Ctrl+F)", "🔍 Tìm kiếm (Ctrl+F)")).clicked() {
                         self.show_search = !self.show_search;
+                        if self.show_search {
+                            self.focus_search = true;
+                        }
                     }
 
                     let wrap_text = if self.word_wrap {
@@ -294,15 +324,22 @@ impl Editor {
                                 .hint_text(tr(lang, "Type keyword (Enter for next)...", "Nhập từ khóa (Enter để tìm tiếp)..."))
                                 .desired_width(200.0),
                         );
+                        if self.focus_search {
+                            search_resp.request_focus();
+                            self.focus_search = false;
+                        }
                         if search_resp.changed() {
                             self.update_search();
                         }
-                        if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if (search_resp.lost_focus() || search_resp.has_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             if ui.input(|i| i.modifiers.shift) {
                                 self.prev_match();
                             } else {
                                 self.next_match();
                             }
+                            search_resp.request_focus();
                         }
 
                         if ui.small_button(tr(lang, "▲ Prev", "▲ Trước")).on_hover_text(tr(lang, "Previous match (Shift+F3)", "Kết quả trước (Shift+F3)")).clicked() {

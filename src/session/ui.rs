@@ -1745,6 +1745,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(520.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1799,6 +1800,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(500.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1851,6 +1853,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(500.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1911,6 +1914,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(540.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1950,6 +1954,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(480.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1985,6 +1990,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(440.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -2035,6 +2041,7 @@ fn render_session_child_popups(ctx: &egui::Context, dialog: &mut NewSessionDialo
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ctx.screen_rect())
             .default_width(500.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {

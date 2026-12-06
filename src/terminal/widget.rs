@@ -154,12 +154,12 @@ impl<'a> TerminalWidget<'a> {
             let (cur_r_nz, cur_c_nz) = p.screen().size();
             let cur_r = cur_r_nz.get();
             let cur_c = cur_c_nz.get();
-            if cur_r != rows || cur_c != cols {
+            if (cur_r != rows || cur_c != cols) && rect.width() >= 80.0 && rect.height() >= 48.0 {
                 let prev_state: Option<(u16, u16, std::time::Instant)> =
                     ui.data(|d| d.get_temp(resize_state_id));
                 let should_resize = match prev_state {
                     Some((pr, pc, changed_at)) if pr == rows && pc == cols => {
-                        now.duration_since(changed_at).as_millis() >= 60
+                        now.duration_since(changed_at).as_millis() >= 140
                     }
                     _ => {
                         ui.data_mut(|d| d.insert_temp(resize_state_id, (rows, cols, now)));
@@ -175,7 +175,7 @@ impl<'a> TerminalWidget<'a> {
                     p = self.session.parser.lock();
                 } else {
                     ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(65));
+                        .request_repaint_after(std::time::Duration::from_millis(145));
                 }
             } else {
                 ui.data_mut(|d| {
@@ -258,9 +258,34 @@ impl<'a> TerminalWidget<'a> {
         let press_origin_pos = ui.input(|i| i.pointer.press_origin());
         let just_stopped_drag = response.drag_stopped();
 
+        let pill_overlay_rect = if scrollback_offset > 0 {
+            let badge_w = 270.0_f32.min(rect.width() - 20.0);
+            Some(Rect::from_min_size(
+                pos2(rect.right() - badge_w - 12.0, rect.top() + 6.0),
+                vec2(badge_w, 22.0),
+            ))
+        } else {
+            None
+        };
+        let banner_overlay_rect = if !self.session.is_alive() && rect.width() > 260.0 && rect.height() > 100.0 {
+            let banner_w = 430.0_f32.min(rect.width() - 24.0);
+            Some(Rect::from_center_size(
+                pos2(rect.center().x, rect.bottom() - 28.0),
+                vec2(banner_w, 30.0),
+            ))
+        } else {
+            None
+        };
+        let is_on_overlay = |pos: egui::Pos2| -> bool {
+            pill_overlay_rect.is_some_and(|r| r.contains(pos))
+                || banner_overlay_rect.is_some_and(|r| r.contains(pos))
+        };
+
         if response.drag_started() {
             let start_pos = press_origin_pos.or_else(|| response.interact_pointer_pos());
-            if let Some(pos) = start_pos {
+            if let Some(pos) = start_pos
+                && !is_on_overlay(pos)
+            {
                 if !alternate_screen && scrollback_len > 0 && scrollbar_rect.contains(pos) {
                     dragging_scrollbar = true;
                 } else if tui_captures_mouse {
@@ -387,7 +412,11 @@ impl<'a> TerminalWidget<'a> {
                 }
         } else if response.double_clicked() && !response.dragged() && !just_stopped_drag {
             if let Some(pos) = response.interact_pointer_pos()
-                && !tui_captures_mouse && rect.contains(pos) && !scrollbar_rect.contains(pos) {
+                && !tui_captures_mouse
+                && rect.contains(pos)
+                && !scrollbar_rect.contains(pos)
+                && !is_on_overlay(pos)
+            {
                     let (abs_r, c) = pos_to_abs_cell(pos, scrollback_offset);
                     let mut parser = self.session.parser.lock();
                     let (w_start, w_end) = find_word_bounds_in_row(parser.screen_mut(), abs_r, c);
@@ -408,7 +437,9 @@ impl<'a> TerminalWidget<'a> {
                     drag_origin = None;
                 }
         } else if response.clicked() && !response.dragged() && !just_stopped_drag
-            && let Some(pos) = response.interact_pointer_pos() {
+            && let Some(pos) = response.interact_pointer_pos()
+            && !is_on_overlay(pos)
+        {
                 if !alternate_screen && scrollback_len > 0 && scrollbar_rect.contains(pos) {
                     let ratio = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
                     let new_sb = ((1.0 - ratio) * (scrollback_len as f32)).round() as usize;
@@ -692,6 +723,7 @@ impl<'a> TerminalWidget<'a> {
                     drop(parser);
                     if !all_text.is_empty() {
                         copy_text_to_clipboard(ui, &all_text);
+                        show_copied_toast = true;
                     }
                     ui.close_menu();
                 }
@@ -1059,10 +1091,10 @@ impl<'a> TerminalWidget<'a> {
 
             // Floating Scrollback Indicator Pill when viewing history (clickable jump-to-bottom)
             if scrollback_offset > 0 {
-                let badge_text = format!(
-                    "📜 History: -{} lines · ⬇ Bottom",
-                    scrollback_offset
-                );
+                let badge_text = match self.language {
+                    AppLanguage::English => format!("📜 History: -{} lines · ⬇ Bottom", scrollback_offset),
+                    AppLanguage::Vietnamese => format!("📜 Lịch sử: -{} dòng · ⬇ Cuối", scrollback_offset),
+                };
                 let badge_w = 270.0_f32.min(rect.width() - 20.0);
                 let badge_rect = Rect::from_min_size(
                     pos2(rect.right() - badge_w - 12.0, rect.top() + 6.0),
@@ -1100,6 +1132,61 @@ impl<'a> TerminalWidget<'a> {
                     ui.memory_mut(|m| m.request_focus(response.id));
                 }
             }
+
+            // Disconnected / Exited session action banner
+            if !self.session.is_alive() && rect.width() > 260.0 && rect.height() > 100.0 {
+                let banner_w = 430.0_f32.min(rect.width() - 24.0);
+                let banner_h = 30.0_f32;
+                let banner_rect = Rect::from_center_size(
+                    pos2(rect.center().x, rect.bottom() - 28.0),
+                    vec2(banner_w, banner_h),
+                );
+                painter.rect(
+                    banner_rect,
+                    6.0,
+                    Color32::from_rgba_unmultiplied(24, 28, 38, 242),
+                    Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)),
+                );
+                let mut banner_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(banner_rect.shrink2(vec2(10.0, 2.0)))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                banner_ui.label(
+                    egui::RichText::new(tr(
+                        self.language,
+                        "⚠ Session disconnected",
+                        "⚠ Phiên đã ngắt kết nối",
+                    ))
+                    .size(11.5)
+                    .strong()
+                    .color(Color32::from_rgb(248, 113, 113)),
+                );
+                banner_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button(
+                            egui::RichText::new(tr(self.language, "✕ Close", "✕ Đóng"))
+                                .size(11.0)
+                                .color(Color32::from_rgb(203, 213, 225)),
+                        )
+                        .on_hover_text(tr(self.language, "Close tab (Ctrl+W)", "Đóng tab (Ctrl+W)"))
+                        .clicked()
+                    {
+                        action = TerminalAction::CloseTab;
+                    }
+                    if ui
+                        .small_button(
+                            egui::RichText::new(tr(self.language, "🔄 Reconnect (Enter)", "🔄 Kết nối lại (Enter)"))
+                                .size(11.0)
+                                .strong()
+                                .color(Color32::from_rgb(74, 222, 128)),
+                        )
+                        .clicked()
+                    {
+                        action = TerminalAction::RestartTab;
+                    }
+                });
+            }
         }
 
         // Handle Ctrl+Hover & Ctrl+Click on detected URLs
@@ -1110,7 +1197,11 @@ impl<'a> TerminalWidget<'a> {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
                 }
             }
-            response.clone().on_hover_text(format!("Ctrl+Click to open:\n{}", url));
+            let tip = match self.language {
+                AppLanguage::English => format!("Ctrl+Click to open:\n{}", url),
+                AppLanguage::Vietnamese => format!("Ctrl+Nhấp để mở:\n{}", url),
+            };
+            response.clone().on_hover_text(tip);
         }
 
         // Process keyboard inputs when terminal has focus and no modal dialog is open on top
@@ -1280,6 +1371,7 @@ impl<'a> TerminalWidget<'a> {
                                 drop(parser);
                                 if !text.is_empty() {
                                     copy_text_to_clipboard(ui, &text);
+                                    show_copied_toast = true;
                                 }
                                 selection = None;
                                 clear_selection_in_ui(ui);
@@ -1312,6 +1404,7 @@ impl<'a> TerminalWidget<'a> {
                                 drop(parser);
                                 if !text.is_empty() {
                                     copy_text_to_clipboard(ui, &text);
+                                    show_copied_toast = true;
                                 }
                                 selection = None;
                                 clear_selection_in_ui(ui);
@@ -1355,6 +1448,7 @@ impl<'a> TerminalWidget<'a> {
                                 drop(parser);
                                 if !text.is_empty() {
                                     copy_text_to_clipboard(ui, &text);
+                                    show_copied_toast = true;
                                 }
                                 selection = None;
                                 clear_selection_in_ui(ui);
@@ -1400,6 +1494,7 @@ impl<'a> TerminalWidget<'a> {
                                         drop(parser);
                                         if !text.is_empty() {
                                             copy_text_to_clipboard(ui, &text);
+                                            show_copied_toast = true;
                                         }
                                         // Always clear selection after copying so subsequent Ctrl+C immediately sends SIGINT
                                         selection = None;
@@ -1446,6 +1541,7 @@ impl<'a> TerminalWidget<'a> {
                                 drop(parser);
                                 if !text.is_empty() {
                                     copy_text_to_clipboard(ui, &text);
+                                    show_copied_toast = true;
                                 }
                                 // Clear selection after copying so subsequent Ctrl+C sends SIGINT
                                 selection = None;
@@ -1494,6 +1590,12 @@ impl<'a> TerminalWidget<'a> {
                         }
                     _ => {}
                 }
+            }
+
+            if show_copied_toast {
+                let until = ui.input(|i| i.time) + 1.2;
+                ui.data_mut(|d| d.insert_temp(copied_toast_id, until));
+                ui.ctx().request_repaint();
             }
 
             if scroll_delta_lines != 0 {

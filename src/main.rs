@@ -100,7 +100,7 @@ fn install_crash_panic_hook() {
             use std::io::Write;
             let _ = writeln!(
                 f,
-                "=== RustyBox v1.42 Panic @ {} ===\nThread: {}\nLocation: {}\nReason: {}\nBacktrace:\n{}\n",
+                "=== RustyBox v1.43 Panic @ {} ===\nThread: {}\nLocation: {}\nReason: {}\nBacktrace:\n{}\n",
                 ts, thread_name, location, payload, bt
             );
             let _ = f.flush();
@@ -143,14 +143,12 @@ fn build_windows_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
             }),
         },
         on_surface_error: Arc::new(|err| match err {
-            // Automatically recreate DXGI/Vulkan swapchain after monitor sleep, lock screen, DPI/HDR change
-            wgpu::SurfaceError::Lost | wgpu::SurfaceError::OutOfMemory => {
-                SurfaceErrorAction::RecreateSurface
-            }
+            // Automatically recreate DXGI/Vulkan swapchain after monitor switch, DPI/HDR change, sleep, or lock screen
+            wgpu::SurfaceError::Lost
+            | wgpu::SurfaceError::Outdated
+            | wgpu::SurfaceError::OutOfMemory => SurfaceErrorAction::RecreateSurface,
             // Normal when window is minimized or temporarily occluded on Windows
-            wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Timeout => {
-                SurfaceErrorAction::SkipFrame
-            }
+            wgpu::SurfaceError::Timeout => SurfaceErrorAction::SkipFrame,
         }),
     }
 }
@@ -158,12 +156,12 @@ fn build_windows_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 fn build_viewport(app_icon: egui::IconData) -> ViewportBuilder {
     ViewportBuilder::default()
         .with_app_id("rustybox")
-        .with_title("RustyBox v1.42 - Remote Toolbox & Terminal")
+        .with_title("RustyBox v1.43 - Remote Toolbox & Terminal")
         .with_icon(app_icon)
         .with_drag_and_drop(true)
         .with_maximized(true)
         .with_transparent(false)
-        .with_min_inner_size([700.0, 480.0])
+        .with_min_inner_size([560.0, 400.0])
 }
 
 fn main() -> eframe::Result<()> {

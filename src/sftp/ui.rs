@@ -78,12 +78,25 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         ];
 
         let mut clicked_tool: Option<usize> = None;
+        let has_selection = !explorer.selected_files.is_empty() || explorer.selected_file.is_some();
+        let can_edit_sel = explorer.can_edit_selected();
+        let can_chmod_sel = explorer.selected_file.is_some();
 
         for (i, &tooltip) in tooltips.iter().enumerate().take(num_btns) {
+            let is_enabled = match i {
+                2 | 6 => has_selection,
+                7 => can_edit_sel,
+                9 => can_chmod_sel,
+                _ => true,
+            };
             let x0 = strip_rect.left() + i as f32 * (btn_w + gap);
             let r = Rect::from_min_size(pos2(x0, strip_rect.top()), vec2(btn_w, btn_h));
-            let resp = ui.interact(r, ui.id().with(("sftp_tool_btn", i)), Sense::click());
-            if resp.hovered() {
+            let resp = ui.interact(
+                r,
+                ui.id().with(("sftp_tool_btn", i)),
+                if is_enabled { Sense::click() } else { Sense::hover() },
+            );
+            if resp.hovered() && is_enabled {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if i == 1 && resp.secondary_clicked()
@@ -92,14 +105,18 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
 
             let is_active_toggle = i == 8 && explorer.show_hidden;
-            let bg = if is_active_toggle {
+            let bg = if !is_enabled {
+                Color32::from_rgb(22, 26, 32)
+            } else if is_active_toggle {
                 Color32::from_rgba_unmultiplied(31, 111, 235, 65)
             } else if resp.hovered() {
                 Color32::from_rgb(48, 54, 61)
             } else {
                 Color32::from_rgb(33, 38, 45)
             };
-            let border = if is_active_toggle {
+            let border = if !is_enabled {
+                Stroke::new(1.0_f32, Color32::from_rgb(34, 39, 46))
+            } else if is_active_toggle {
                 Stroke::new(1.2_f32, Color32::from_rgb(56, 189, 248))
             } else if resp.hovered() {
                 Stroke::new(1.0_f32, Color32::from_rgb(88, 166, 255))
@@ -228,7 +245,16 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
             }
 
-            if resp.on_hover_text(tooltip).clicked() {
+            let effective_tip = if is_enabled {
+                tooltip.to_string()
+            } else {
+                format!(
+                    "{} ({})",
+                    tooltip,
+                    tr(lang, "Select an item first", "Hãy chọn mục trước")
+                )
+            };
+            if resp.on_hover_text(effective_tip).clicked() && is_enabled {
                 clicked_tool = Some(i);
             }
         }
@@ -1002,6 +1028,35 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                                             }
                                         });
                                     });
+                                } else if explorer.entries.is_empty() {
+                                    ui.add_space(18.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(16.0);
+                                        if explorer.is_loading {
+                                            ui.spinner();
+                                            ui.label(RichText::new(tr(lang, "Loading directory...", "Đang tải thư mục...")).size(11.5).weak());
+                                        } else if !explorer.name_filter.trim().is_empty() {
+                                            ui.label(
+                                                RichText::new(tr(lang, "🔍 No files match filter", "🔍 Không có tệp nào khớp bộ lọc"))
+                                                    .size(11.5)
+                                                    .color(Color32::from_rgb(148, 163, 184)),
+                                            );
+                                            if ui.small_button(tr(lang, "✖ Clear", "✖ Xóa lọc")).clicked() {
+                                                explorer.name_filter.clear();
+                                                if explorer.is_remote {
+                                                    explorer.apply_remote_filter_and_sort();
+                                                } else {
+                                                    context_refresh = true;
+                                                }
+                                            }
+                                        } else {
+                                            ui.label(
+                                                RichText::new(tr(lang, "📂 Empty directory", "📂 Thư mục trống"))
+                                                    .size(11.5)
+                                                    .color(Color32::from_rgb(148, 163, 184)),
+                                            );
+                                        }
+                                    });
                                 }
 
                                 for entry in &explorer.entries {
@@ -1160,15 +1215,26 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                                     }
 
                                     let date_display = if date_str.is_empty() { "-".to_string() } else { date_str };
-                                    let tip = format!(
-                                        "{}\nSize: {}\nLast modified: {}\nOwner / Group: {} / {}\nAccess: {}",
-                                        entry.path.display(),
-                                        if entry.is_dir { "Directory".to_string() } else { format!("{} bytes ({} KB)", entry.size, format_size_kb(entry.size)) },
-                                        date_display,
-                                        entry.owner,
-                                        entry.group,
-                                        entry.permissions,
-                                    );
+                                    let tip = match lang {
+                                        AppLanguage::English => format!(
+                                            "{}\nSize: {}\nLast modified: {}\nOwner / Group: {} / {}\nAccess: {}",
+                                            entry.path.display(),
+                                            if entry.is_dir { "Directory".to_string() } else { format!("{} bytes ({} KB)", entry.size, format_size_kb(entry.size)) },
+                                            date_display,
+                                            entry.owner,
+                                            entry.group,
+                                            entry.permissions,
+                                        ),
+                                        AppLanguage::Vietnamese => format!(
+                                            "{}\nKích thước: {}\nSửa đổi: {}\nChủ sở hữu / Nhóm: {} / {}\nQuyền: {}",
+                                            entry.path.display(),
+                                            if entry.is_dir { "Thư mục".to_string() } else { format!("{} byte ({} KB)", entry.size, format_size_kb(entry.size)) },
+                                            date_display,
+                                            entry.owner,
+                                            entry.group,
+                                            entry.permissions,
+                                        ),
+                                    };
                                     let path_clone = entry.path.clone();
                                     let is_dir_entry = entry.is_dir;
                                     let entry_clone = entry.clone();
@@ -1450,12 +1516,33 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                     ui.ctx().memory_mut(|m| m.request_focus(sftp_table_focus_id));
                 }
 
-                // Ctrl+A & Delete keyboard shortcuts strictly when the SFTP file table itself holds focus
+                // Ctrl+A, Delete, Backspace, F5, Enter keyboard shortcuts strictly when the SFTP file table itself holds focus
                 let sftp_table_focused = ui.ctx().memory(|m| m.has_focus(sftp_table_focus_id));
                 if sftp_table_focused && !explorer.is_any_modal_open() {
                     if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::A)) {
                         explorer.selected_files = explorer.entries.iter().map(|e| e.path.clone()).collect();
                         explorer.selected_file = explorer.selected_files.last().cloned();
+                    }
+                    if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)) {
+                        go_parent = true;
+                    }
+                    if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5)) {
+                        context_refresh = true;
+                    }
+                    if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2))
+                        && let Some(sel_path) = explorer.selected_file.clone()
+                    {
+                        context_rename = Some(sel_path);
+                    }
+                    if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                        && let Some(sel_path) = explorer.selected_file.clone()
+                    {
+                        let is_dir = explorer.entries.iter().any(|e| e.path == sel_path && e.is_dir);
+                        if is_dir {
+                            clicked_dir = Some(sel_path);
+                        } else if explorer.can_edit_selected() {
+                            double_clicked_file = Some(sel_path);
+                        }
                     }
                     if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
                         let sel = explorer.get_selected_paths();
@@ -1515,7 +1602,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                         .unwrap_or_else(|| "download".to_string());
                     let is_dir = explorer.entries.iter().any(|e| e.path == target && e.is_dir);
                     if is_dir {
-                        if let Some(dest_dir) = rfd::FileDialog::new().set_title("Select Destination Folder").pick_folder() {
+                        if let Some(dest_dir) = rfd::FileDialog::new().set_title(tr(lang, "Select Destination Folder", "Chọn thư mục đích")).pick_folder() {
                             let final_dest = dest_dir.join(&name);
                             explorer.download_file(&target, final_dest);
                         }
@@ -1524,7 +1611,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                     }
                 }
                 if !context_download_many.is_empty()
-                    && let Some(dest_dir) = rfd::FileDialog::new().set_title("Select Destination Folder").pick_folder() {
+                    && let Some(dest_dir) = rfd::FileDialog::new().set_title(tr(lang, "Select Destination Folder", "Chọn thư mục đích")).pick_folder() {
                         for path in context_download_many {
                             let name = path
                                 .file_name()
@@ -1545,18 +1632,18 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                     explorer.refresh();
                 }
                 if context_upload
-                    && let Some(files) = rfd::FileDialog::new().set_title("Select Files to Upload").pick_files() {
+                    && let Some(files) = rfd::FileDialog::new().set_title(tr(lang, "Select Files to Upload", "Chọn tệp để tải lên")).pick_files() {
                         for f in files {
                             explorer.upload_file(f);
                         }
                     }
                 if context_upload_folder
-                    && let Some(folder) = rfd::FileDialog::new().set_title("Select Folder to Upload").pick_folder() {
+                    && let Some(folder) = rfd::FileDialog::new().set_title(tr(lang, "Select Folder to Upload", "Chọn thư mục để tải lên")).pick_folder() {
                         explorer.upload_folder(folder);
                     }
                 if let Some(text) = context_copy_text {
                     crate::terminal::widget::copy_text_to_clipboard(ui, &text);
-                    explorer.status_message = Some("Copied to clipboard".into());
+                    explorer.status_message = Some(tr(lang, "Copied to clipboard", "Đã sao chép vào clipboard").into());
                 }
                 if context_toggle_hidden {
                     explorer.show_hidden = !explorer.show_hidden;
@@ -1567,13 +1654,13 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
                 if let Some(paste_path) = context_terminal_paste_path {
                     explorer.requested_terminal_paste = Some(paste_path);
-                    explorer.status_message = Some("Copied path to terminal".into());
+                    explorer.status_message = Some(tr(lang, "Pasted path to terminal", "Đã dán đường dẫn vào Terminal").into());
                 }
                 if let Some((target, mode)) = context_open_external {
                     explorer.open_external(&target, mode);
                 }
                 if let Some(target) = context_compare
-                    && let Some(other) = rfd::FileDialog::new().set_title("Select file to compare with").pick_file() {
+                    && let Some(other) = rfd::FileDialog::new().set_title(tr(lang, "Select file to compare with", "Chọn tệp để đối chiếu")).pick_file() {
                         explorer.open_compare(&target, other);
                     }
             });
@@ -1660,7 +1747,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         }
     }
 
-    // Modal Permissions (chmod) - RustyBox TFORMCHMOD
+        // Modal Permissions (chmod) - RustyBox TFORMCHMOD
     if explorer.chmod_open {
         let mut open = explorer.chmod_open;
         let mut close_chmod = false;
@@ -1678,6 +1765,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         egui::Window::new(chmod_title)
             .open(&mut open)
             .collapsible(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(380.0, 250.0))
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1731,13 +1819,15 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
+                let enter_chmod = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let esc_chmod = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 let (ok_clicked, cancel_clicked) =
                     crate::session::ui::rusty_ok_cancel_buttons(ui, tr(lang, "✔ OK", "✔ Áp dụng"), tr(lang, "✖ Cancel", "✖ Hủy"));
-                if ok_clicked {
+                if ok_clicked || enter_chmod {
                     explorer.apply_chmod();
                     close_chmod = true;
                 }
-                if cancel_clicked {
+                if cancel_clicked || esc_chmod {
                     close_chmod = true;
                 }
             });
@@ -1745,6 +1835,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
     }
 
     // Modal Rename Item
+    let rename_focus_id = egui::Id::new("sftp_rename_autofocus");
     if explorer.show_rename {
         let mut open = explorer.show_rename;
         let mut close_rename = false;
@@ -1752,14 +1843,23 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         egui::Window::new(tr(lang, "🏷 Rename Item", "🏷 Đổi tên"))
             .open(&mut open)
             .collapsible(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(320.0, 130.0))
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new(tr(lang, "Enter new name:", "Nhập tên mới:")).strong());
                 let resp = ui.add(TextEdit::singleline(&mut explorer.rename_new_name).desired_width(f32::INFINITY));
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let focused_once: bool = ui.data(|d| d.get_temp(rename_focus_id)).unwrap_or(false);
+                if !focused_once {
+                    resp.request_focus();
+                    ui.data_mut(|d| d.insert_temp(rename_focus_id, true));
+                }
+                if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     do_rename = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close_rename = true;
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -1777,6 +1877,11 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
             });
         explorer.show_rename = open && !close_rename;
+        if !explorer.show_rename {
+            ui.data_mut(|d| d.remove_temp::<bool>(rename_focus_id));
+        }
+    } else {
+        ui.data_mut(|d| d.remove_temp::<bool>(rename_focus_id));
     }
 
     // Modal Properties
@@ -1791,6 +1896,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
             egui::Window::new(prop_title)
                 .open(&mut open)
                 .collapsible(false)
+                .constrain_to(ui.ctx().screen_rect())
                 .default_size(Vec2::new(380.0, 220.0))
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1833,7 +1939,9 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                                 }
                     });
                     ui.add_space(8.0);
-                    if ui.button(tr(lang, "✖ Close", "✖ Đóng")).clicked() {
+                    if ui.button(tr(lang, "✖ Close", "✖ Đóng")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+                    {
                         close_prop = true;
                     }
                 });
@@ -1852,9 +1960,11 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         egui::Window::new(diff_title)
             .open(&mut open)
             .collapsible(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(760.0, 500.0))
             .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().screen_rect().center())
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(match lang {
@@ -1906,7 +2016,9 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(tr(lang, "✖ Close", "✖ Đóng")).clicked() {
+                    if ui.button(tr(lang, "✖ Close", "✖ Đóng")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
                         close_diff = true;
                     }
                 });
@@ -1926,6 +2038,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(380.0, 175.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ui.ctx(), |ui| {
@@ -2090,7 +2203,9 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                     if ui.button(RichText::new(tr(lang, "📝 Keep both", "📝 Giữ cả hai")).strong().color(Color32::from_rgb(56, 189, 248))).clicked() {
                         do_rename = true;
                     }
-                    if ui.button(tr(lang, "⏭ Skip", "⏭ Bỏ qua")).clicked() {
+                    if ui.button(tr(lang, "⏭ Skip", "⏭ Bỏ qua")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
                         do_skip = true;
                     }
                 });
@@ -2108,6 +2223,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
     }
 
     // Modal Create New Folder Popup
+    let new_folder_focus_id = egui::Id::new("sftp_new_folder_autofocus");
     if explorer.show_new_folder {
         let mut open = explorer.show_new_folder;
         let mut close_dlg = false;
@@ -2116,6 +2232,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(340.0, 135.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ui.ctx(), |ui| {
@@ -2125,8 +2242,16 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                         .desired_width(f32::INFINITY)
                         .hint_text("new_folder"),
                 );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let focused_once: bool = ui.data(|d| d.get_temp(new_folder_focus_id)).unwrap_or(false);
+                if !focused_once {
+                    resp.request_focus();
+                    ui.data_mut(|d| d.insert_temp(new_folder_focus_id, true));
+                }
+                if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     do_create = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close_dlg = true;
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -2142,9 +2267,15 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
             });
         explorer.show_new_folder = open && !close_dlg;
+        if !explorer.show_new_folder {
+            ui.data_mut(|d| d.remove_temp::<bool>(new_folder_focus_id));
+        }
+    } else {
+        ui.data_mut(|d| d.remove_temp::<bool>(new_folder_focus_id));
     }
 
     // Modal Create New File Popup
+    let new_file_focus_id = egui::Id::new("sftp_new_file_autofocus");
     if explorer.show_new_file {
         let mut open = explorer.show_new_file;
         let mut close_dlg = false;
@@ -2153,6 +2284,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(340.0, 135.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ui.ctx(), |ui| {
@@ -2162,8 +2294,16 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                         .desired_width(f32::INFINITY)
                         .hint_text("new_file.txt"),
                 );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let focused_once: bool = ui.data(|d| d.get_temp(new_file_focus_id)).unwrap_or(false);
+                if !focused_once {
+                    resp.request_focus();
+                    ui.data_mut(|d| d.insert_temp(new_file_focus_id, true));
+                }
+                if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     do_create = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close_dlg = true;
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -2179,8 +2319,14 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
             });
         explorer.show_new_file = open && !close_dlg;
+        if !explorer.show_new_file {
+            ui.data_mut(|d| d.remove_temp::<bool>(new_file_focus_id));
+        }
+    } else {
+        ui.data_mut(|d| d.remove_temp::<bool>(new_file_focus_id));
     }
 
+    let sudo_focus_id = egui::Id::new("sftp_sudo_pwd_autofocus");
     if explorer.show_sudo_password_dialog {
         let open = explorer.show_sudo_password_dialog;
         let mut close_dlg = false;
@@ -2188,6 +2334,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         egui::Window::new(RichText::new(tr(lang, "🛡️ Sudo Authentication (Root Mode)", "🛡️ Xác thực Sudo (Quyền Root)")).strong().color(Color32::from_rgb(251, 146, 60)))
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(360.0, 160.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ui.ctx(), |ui| {
@@ -2199,11 +2346,16 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                         .desired_width(f32::INFINITY)
                         .hint_text(tr(lang, "Sudo password...", "Mật khẩu sudo...")),
                 );
-                if !resp.has_focus() {
+                let focused_once: bool = ui.data(|d| d.get_temp(sudo_focus_id)).unwrap_or(false);
+                if !focused_once {
                     resp.request_focus();
+                    ui.data_mut(|d| d.insert_temp(sudo_focus_id, true));
                 }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     do_confirm = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close_dlg = true;
                 }
                 ui.add_space(4.0);
                 ui.checkbox(&mut explorer.sudo_password_remember, tr(lang, "Remember sudo password for this session", "Ghi nhớ mật khẩu sudo cho phiên làm việc này"));
@@ -2220,6 +2372,11 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 }
             });
         explorer.show_sudo_password_dialog = open && !close_dlg;
+        if !explorer.show_sudo_password_dialog {
+            ui.data_mut(|d| d.remove_temp::<bool>(sudo_focus_id));
+        }
+    } else {
+        ui.data_mut(|d| d.remove_temp::<bool>(sudo_focus_id));
     }
 }
 

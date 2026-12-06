@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.43] - 2026-12-06
+
+### UX Polish & Ergonomics
+- **Terminal Find (`Ctrl+F`) Auto-Scroll, Focus Retention & Clean `Esc` Dismiss (`src/app.rs`):**
+  - Automatically jumps to the newest matching line when typing/changing a search query instead of leaving the viewport unchanged.
+  - Fixed `Enter` / `Shift+Enter` match cycling in `Ctrl+F` (`lost_focus() || has_focus()` + `request_focus()`) so focus stays inside the search box while stepping through matches.
+  - Pressing `Esc` now cleanly closes `Ctrl+F` (and all modals including Snippets & Auto-Highlight), clears the search query, and immediately restores keyboard focus to the active terminal.
+  - Localized match counter (`kết quả` in Vietnamese).
+- **Terminal Copy Feedback, Disconnected Banner & Overlay Click-Through Guard (`src/terminal/widget.rs`):**
+  - Displays the `📋 Copied!` / `📋 Đã chép!` toast on all keyboard copy shortcuts (`Ctrl+Shift+C`, `Ctrl+Insert`, `Cmd+C`, `Ctrl+C` with active selection, `Copy All Terminal Text`) in addition to mouse selection.
+  - Added an interactive bottom action banner on disconnected/exited terminal tabs with clickable `🔄 Reconnect (Enter)` and `✕ Close` buttons.
+  - Guarded terminal mouse `drag_started`, `clicked`, and `double_clicked` handlers against clicks inside the floating scrollback pill and disconnected banner so overlay buttons never trigger underlying text selection.
+  - Localized the scrollback indicator pill (`📜 History` / `📜 Lịch sử`) and URL `Ctrl+Click` hover tooltip.
+- **Global Shortcuts Isolation, Tab Rename & Draggable Mixed-DPI Modals (`src/app.rs`):**
+  - `Ctrl+Tab` / `Ctrl+Shift+Tab` now switch tabs globally (even from Home tab or sidebar), alongside `Ctrl+1..9` for direct tab jumping; global shortcuts are suppressed whenever a modal or the built-in editor is open (`is_any_modal_open()` now also tracks Snippets, Snippet Edit/Vars, and Tab Rename).
+  - Added double-click on tab titles to quickly rename tabs, and `F2` in the Sessions sidebar to rename the focused session.
+  - Added auto-focus + `Enter` submit to the Snippet Variables modal and localized snippet execution/insertion status toasts.
+  - Switched large modals (Import, SSH Tunnels, Command Snippets, Auto-Highlight, Keyboard Shortcuts, About) from fixed `.anchor(...)` to `.pivot(...)` + `.default_pos(...)` + `.constrain_to(screen_rect())` so users can drag them freely without clipping on mixed-DPI displays.
+- **Built-in Editor Search Ergonomics & Localization (`src/editor/mod.rs`):**
+  - Auto-focuses the search input when opening `Ctrl+F` or clicking `🔍 Find (Ctrl+F)` and keeps focus when cycling matches with `Enter` / `Shift+Enter`.
+  - Localized search hint text, save status notifications (`mark_saved`), and tab-cleaning feedback (`clean_tabs_to_spaces`).
+- **SFTP Sidebar Affordance, Keyboard Workflow & Modal Polish (`src/sftp/ui.rs`):**
+  - Selection-dependent toolbar buttons (Download, Delete, Edit, Chmod) now show a dimmed disabled state and clear hint when no item is selected.
+  - Added clear empty-directory and empty-filter states (with one-click `✖ Clear` filter button), localized row hover tooltips and native file picker titles, and `Backspace` / `F5` / `F2` / `Enter` keyboard navigation in the SFTP file table.
+  - Added `.constrain_to(screen_rect())`, one-shot input auto-focus, `Enter`/`Esc` keyboard confirmation/dismiss, and Vietnamese localization across SFTP modals (Chmod, Rename, Properties, Diff/Compare, Delete, Conflict, New Folder, New File, Sudo Auth).
+- **Dual-Monitor & Cross-DPI Window Dragging Ergonomics (`src/main.rs`, `src/app.rs`, `src/terminal/widget.rs`, `src/session/ui.rs`):**
+  - Changed `wgpu::SurfaceError::Outdated` to `SurfaceErrorAction::RecreateSurface` so dragging across monitors with different DPI/refresh rates immediately recreates the DXGI/Vulkan swapchain instead of skipping frames or hitching.
+  - Lowered `min_inner_size` from `700×480` to `560×400` so Windows half-screen Snap (`640×720` logical px on 1080p @ 150%) works cleanly without fighting the window bounds.
+  - Wrapped the main toolbar in a horizontal `ScrollArea` (`VisibleWhenNeeded`) so right-side controls (UI/Term Zoom, Theme, Vault) are never clipped when dragging to a 150% DPI or half-snapped monitor.
+  - Increased Terminal PTY resize debounce from `60ms` to `140ms` (with minimum pane-size guard) and added a 60ms settle repaint on DPI transitions to prevent rapid `SIGWINCH`/SSH `window-change` redraw jitter while dragging across monitor boundaries.
+  - Added `.constrain_to(ctx.screen_rect())` (plus `.max_size` / `.pivot` + `.default_pos`) to every remaining modal across `src/app.rs` and `src/session/ui.rs` so open popups never get stranded off-screen after moving to a smaller/higher-DPI display.
+
 ## [v1.42] - 2026-12-03
 ### Improved (Terminal, Tab Focus, URL Copy & SFTP Daily Workflow UX)
 - **Compact Two-Segment Versioning (`v1.42`):**

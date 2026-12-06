@@ -374,6 +374,9 @@ impl RustyBoxApp {
             || self.show_diff
             || self.show_mobapt
             || self.show_macro_manager
+            || self.show_snippets
+            || self.show_snippet_edit
+            || self.show_snippet_vars
             || self.show_vault
             || self.show_settings_dialog
             || self.show_hotkeys_dialog
@@ -384,6 +387,7 @@ impl RustyBoxApp {
             || self.connect_as_target.is_some()
             || self.rename_session_target.is_some()
             || self.rename_folder_target.is_some()
+            || self.rename_tab_target.is_some()
             || self.pending_paste_text.is_some()
             || self.pending_close_tab_idx.is_some()
             || self.show_new_cred_modal
@@ -1753,12 +1757,14 @@ impl RustyBoxApp {
 
         egui::Window::new(tr(lang, "📥 Import SSH Profiles & Sessions", "📥 Nhập hồ sơ SSH & Phiên kết nối"))
             .open(&mut open_dialog_open)
+            .constrain_to(screen_rect)
             .default_size(egui::vec2(dialog_w, dialog_h))
             .max_width(dialog_w)
             .max_height(dialog_h)
             .resizable(true)
             .collapsible(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen_rect.center())
             .show(ctx, |ui| {
                 let inner_w = (dialog_w - 24.0).max(320.0);
                 ui.set_max_width(inner_w);
@@ -2096,6 +2102,7 @@ impl eframe::App for RustyBoxApp {
         if (native_ppp - self.last_native_pixels_per_point).abs() > 0.01 {
             self.last_native_pixels_per_point = native_ppp;
             ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
 
         // Enforce UI zoom / font scale factor only when changed
@@ -2122,30 +2129,81 @@ impl eframe::App for RustyBoxApp {
             let _ = self.persist_preferences();
         }
 
-        // Global Keyboard Shortcuts
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown))
-            && !self.open_tabs.is_empty() {
-                self.is_home_active = false;
-                self.active_tab_idx = (self.active_tab_idx + 1) % self.open_tabs.len();
-                self.sync_sidebar_with_active_tab();
-                self.focus_terminal_requested = true;
+        // Global Keyboard Shortcuts (suppressed when a modal/editor is open so modal Ctrl+F / Tab / Enter never collide)
+        let modal_open_now = self.is_any_modal_open();
+        let next_tab_key = !modal_open_now
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown)
+                    || i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab)
+            });
+        let prev_tab_key = !modal_open_now
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp)
+                    || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab)
+            });
+        if next_tab_key && !self.open_tabs.is_empty() {
+            self.is_home_active = false;
+            self.active_tab_idx = (self.active_tab_idx + 1) % self.open_tabs.len();
+            self.scroll_active_tab_into_view = true;
+            self.sync_sidebar_with_active_tab();
+            self.focus_terminal_requested = true;
+        }
+        if prev_tab_key && !self.open_tabs.is_empty() {
+            self.is_home_active = false;
+            self.active_tab_idx = if self.active_tab_idx == 0 {
+                self.open_tabs.len() - 1
+            } else {
+                self.active_tab_idx - 1
+            };
+            self.scroll_active_tab_into_view = true;
+            self.sync_sidebar_with_active_tab();
+            self.focus_terminal_requested = true;
+        }
+        if !self.open_tabs.is_empty() && !modal_open_now {
+            let num_keys = [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+                egui::Key::Num8,
+                egui::Key::Num9,
+            ];
+            for (idx, k) in num_keys.iter().enumerate() {
+                if idx < self.open_tabs.len()
+                    && ctx.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::CTRL, *k)
+                            || i.consume_key(egui::Modifiers::COMMAND, *k)
+                    })
+                {
+                    self.is_home_active = false;
+                    self.active_tab_idx = idx;
+                    self.scroll_active_tab_into_view = true;
+                    self.sync_sidebar_with_active_tab();
+                    self.focus_terminal_requested = true;
+                    break;
+                }
             }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp))
-            && !self.open_tabs.is_empty() {
-                self.is_home_active = false;
-                self.active_tab_idx = if self.active_tab_idx == 0 {
-                    self.open_tabs.len() - 1
-                } else {
-                    self.active_tab_idx - 1
-                };
-                self.sync_sidebar_with_active_tab();
-                self.focus_terminal_requested = true;
-            }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        }
+        if !modal_open_now
+            && !self.is_home_active
+            && !self.open_tabs.is_empty()
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+            })
+        {
             self.search_open = true;
             self.focus_search = true;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::I) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
+        if !modal_open_now
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::I)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)
+            })
+        {
             self.show_import_dialog = true;
         }
         let active_tab_dead = !self.is_home_active
@@ -2154,16 +2212,17 @@ impl eframe::App for RustyBoxApp {
                 .get(self.active_tab_idx)
                 .map(|t| !t.session.is_alive())
                 .unwrap_or(false);
-        let close_tab_shortcut = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::W)
-                || i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::W,
-                )
-                || (active_tab_dead
-                    && (i.consume_key(egui::Modifiers::CTRL, egui::Key::W)
-                        || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)))
-        });
+        let close_tab_shortcut = !modal_open_now
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::W)
+                    || i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::W,
+                    )
+                    || (active_tab_dead
+                        && (i.consume_key(egui::Modifiers::CTRL, egui::Key::W)
+                            || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)))
+            });
         if close_tab_shortcut
             && !self.open_tabs.is_empty() && !self.is_home_active {
                 let active = self.active_tab_idx;
@@ -2179,34 +2238,86 @@ impl eframe::App for RustyBoxApp {
                     }
                     self.cleanup_unused_remote_sftp_sessions();
                     self.sync_sidebar_with_active_tab();
+                    self.focus_terminal_requested = !self.is_home_active && !self.open_tabs.is_empty();
                 }
             }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::T) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::T)) {
+        if !modal_open_now
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::T)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::T)
+            })
+        {
             self.spawn_local_terminal("Local Terminal", None, None);
         }
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.show_network_tools = false;
-            self.show_services_modal = false;
-            self.show_tunnels = false;
-            self.show_tunnel_edit = false;
-            self.show_keygen = false;
-            self.show_pwdgen = false;
-            self.show_diff = false;
-            self.show_mobapt = false;
-            self.show_macro_manager = false;
-            self.show_vault = false;
-            self.show_settings_dialog = false;
-            self.show_hotkeys_dialog = false;
-            self.show_about = false;
-            self.show_manage_passwords = false;
-            self.show_import_dialog = false;
-            self.new_session_dialog.is_open = false;
-            self.connect_as_target = None;
-            self.rename_session_target = None;
-            self.rename_folder_target = None;
-            self.pending_paste_text = None;
-            self.search_open = false;
+        if !self.explorer.is_any_modal_open() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let had_overlay = self.is_any_modal_open() || self.search_open || self.tab_context_menu.is_some();
+            let has_session_subpopup = self.new_session_dialog.is_open
+                && (self.new_session_dialog.show_expert_ssh
+                    || self.new_session_dialog.show_expert_rdp
+                    || self.new_session_dialog.show_expert_term
+                    || self.new_session_dialog.show_jump_hosts
+                    || self.new_session_dialog.show_color_selector
+                    || self.new_session_dialog.show_font_selector
+                    || self.new_session_dialog.show_syntax_customizer);
+
+            if self.tab_context_menu.is_some() {
+                self.tab_context_menu = None;
+            } else if self.pending_close_tab_idx.is_some() {
+                self.pending_close_tab_idx = None;
+            } else if self.pending_paste_text.is_some() {
+                self.pending_paste_text = None;
+            } else if self.show_snippet_vars {
+                self.show_snippet_vars = false;
+            } else if self.show_snippet_edit {
+                self.show_snippet_edit = false;
+            } else if self.show_tunnel_edit {
+                self.show_tunnel_edit = false;
+            } else if self.show_new_cred_modal {
+                self.show_new_cred_modal = false;
+            } else if has_session_subpopup {
+                self.new_session_dialog.show_expert_ssh = false;
+                self.new_session_dialog.show_expert_rdp = false;
+                self.new_session_dialog.show_expert_term = false;
+                self.new_session_dialog.show_jump_hosts = false;
+                self.new_session_dialog.show_color_selector = false;
+                self.new_session_dialog.show_font_selector = false;
+                self.new_session_dialog.show_syntax_customizer = false;
+            } else {
+                self.show_network_tools = false;
+                self.show_services_modal = false;
+                self.show_tunnels = false;
+                self.show_keygen = false;
+                self.show_pwdgen = false;
+                self.show_diff = false;
+                self.show_mobapt = false;
+                self.show_macro_manager = false;
+                self.show_snippets = false;
+                self.show_highlight_modal = false;
+                self.show_vault = false;
+                self.show_settings_dialog = false;
+                self.show_hotkeys_dialog = false;
+                self.show_about = false;
+                self.show_manage_passwords = false;
+                self.show_import_dialog = false;
+                self.new_session_dialog.is_open = false;
+                self.connect_as_target = None;
+                self.rename_session_target = None;
+                self.rename_folder_target = None;
+                self.rename_tab_target = None;
+                if self.search_open {
+                    self.search_open = false;
+                    self.search_query.clear();
+                }
+            }
+            if had_overlay
+                && !self.is_any_modal_open()
+                && !self.search_open
+                && !self.is_home_active
+                && !self.open_tabs.is_empty()
+            {
+                self.focus_terminal_requested = true;
+            }
         }
         self.handle_multi_exec_broadcast();
         self.explorer.poll();
@@ -2316,7 +2427,7 @@ impl eframe::App for RustyBoxApp {
                         .inner_margin(egui::Margin::symmetric(5.0, 1.5))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("v1.42")
+                                RichText::new("v1.43")
                                     .color(Color32::from_rgb(147, 197, 253))
                                     .size(10.5)
                                     .strong(),
@@ -2706,6 +2817,11 @@ impl eframe::App for RustyBoxApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 5.0))
             )
             .show(ctx, |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("main_toolbar_scroll")
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let toolbar_h = 26.0;
 
@@ -2928,6 +3044,7 @@ impl eframe::App for RustyBoxApp {
                     ).on_hover_text(tr(lang, "Manage Master Password & AES-256-GCM Vault", "Quản lý Mật khẩu chính & Két bảo mật AES-256-GCM")).clicked() {
                         self.show_vault = true;
                     }
+                });
                 });
             });
 
@@ -3480,7 +3597,15 @@ impl eframe::App for RustyBoxApp {
                                             && ui.input_mut(|i| {
                                                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                                             });
-                                        if resp.double_clicked() || row_enter_launch {
+                                        let row_f2_rename = resp.has_focus()
+                                            && !self.is_any_modal_open()
+                                            && ui.input_mut(|i| {
+                                                i.consume_key(egui::Modifiers::NONE, egui::Key::F2)
+                                            });
+                                        if row_f2_rename {
+                                            resp.surrender_focus();
+                                            to_rename = Some((s.id.clone(), s.name.clone()));
+                                        } else if resp.double_clicked() || row_enter_launch {
                                             resp.surrender_focus();
                                             to_launch = Some(s.clone());
                                         }
@@ -3907,6 +4032,8 @@ impl eframe::App for RustyBoxApp {
                                 let tab_middle_clicked = title_resp.middle_clicked() || close_resp.middle_clicked();
                                 if close_resp.clicked() || tab_middle_clicked {
                                     close_tab_idx = Some(idx);
+                                } else if title_resp.double_clicked() {
+                                    self.rename_tab_target = Some((idx, tab.title.clone()));
                                 } else if title_resp.clicked() {
                                     switch_to_tab = Some(idx);
                                 }
@@ -4597,6 +4724,13 @@ impl eframe::App for RustyBoxApp {
                     // Search across all 2,000 scrollback lines + visible screen if active tab exists
                     if !self.search_query.is_empty() {
                         let nav_idx_id = egui::Id::new("term_search_match_idx").with(self.active_tab_idx);
+                        let last_query_id = egui::Id::new("term_last_search_query").with(self.active_tab_idx);
+                        let prev_query: String = ui.data(|d| d.get_temp(last_query_id)).unwrap_or_default();
+                        let query_changed = prev_query != self.search_query;
+                        if query_changed {
+                            ui.data_mut(|d| d.insert_temp(last_query_id, self.search_query.clone()));
+                        }
+
                         let mut matches = Vec::new();
                         if let Some(tab) = self.open_tabs.get(self.active_tab_idx) {
                             let mut parser = tab.session.parser.lock();
@@ -4606,29 +4740,45 @@ impl eframe::App for RustyBoxApp {
                             );
                         }
                         let match_count = matches.len();
-                        let mut cur_match_idx: usize = ui
-                            .data(|d| d.get_temp(nav_idx_id))
-                            .unwrap_or_else(|| match_count.saturating_sub(1));
+                        let mut cur_match_idx: usize = if query_changed {
+                            match_count.saturating_sub(1)
+                        } else {
+                            ui.data(|d| d.get_temp(nav_idx_id))
+                                .unwrap_or_else(|| match_count.saturating_sub(1))
+                        };
                         if match_count > 0 && cur_match_idx >= match_count {
                             cur_match_idx = match_count - 1;
                         }
 
                         if match_count > 0 {
-                            ui.label(
-                                RichText::new(format!(
+                            let match_label = match lang {
+                                AppLanguage::English => format!(
                                     "{} / {} match{}",
                                     cur_match_idx + 1,
                                     match_count,
                                     if match_count > 1 { "es" } else { "" }
-                                ))
-                                .color(Color32::from_rgb(100, 220, 100))
-                                .strong(),
+                                ),
+                                AppLanguage::Vietnamese => {
+                                    format!("{} / {} kết quả", cur_match_idx + 1, match_count)
+                                }
+                            };
+                            ui.label(
+                                RichText::new(match_label)
+                                    .color(Color32::from_rgb(100, 220, 100))
+                                    .strong(),
                             );
 
-                            let enter_pressed = text_resp.has_focus()
+                            let enter_pressed = (text_resp.lost_focus() || text_resp.has_focus())
                                 && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                            if enter_pressed {
+                                text_resp.request_focus();
+                            }
                             let shift_held = ctx.input(|i| i.modifiers.shift);
-                            let mut jump_to: Option<usize> = None;
+                            let mut jump_to: Option<usize> = if query_changed {
+                                Some(cur_match_idx)
+                            } else {
+                                None
+                            };
 
                             if ui.small_button(tr(lang, "▲ Prev", "▲ Trước")).clicked() || (enter_pressed && shift_held) {
                                 cur_match_idx = if cur_match_idx == 0 {
@@ -4660,6 +4810,7 @@ impl eframe::App for RustyBoxApp {
 
                         if ui.small_button(tr(lang, "Clear", "Xóa")).clicked() {
                             self.search_query.clear();
+                            ui.data_mut(|d| d.remove_temp::<String>(last_query_id));
                         }
                     }
 
@@ -5046,6 +5197,8 @@ impl eframe::App for RustyBoxApp {
             let text_to_copy = self.pending_paste_text.clone();
 
             egui::Window::new(tr(lang, "⚠ Multi-line Paste Warning", "⚠ Cảnh báo dán nhiều dòng"))
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(540.0, 340.0))
                 .pivot(egui::Align2::CENTER_CENTER)
                 .default_pos(ctx.screen_rect().center())
@@ -5413,6 +5566,10 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "🚀 Embedded Network Daemons", "🚀 Dịch vụ mạng tích hợp"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(600.0, 420.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -5563,7 +5720,8 @@ impl eframe::App for RustyBoxApp {
                 .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(840.0, 560.0))
                 .resizable(true)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr(lang, "Visual SSH Port Forwarding (Local, Remote & Dynamic SOCKS5)", "Chuyển tiếp cổng SSH trực quan (Cục bộ, Từ xa & SOCKS5 động)")).size(13.0).color(Color32::from_rgb(148, 163, 184)));
@@ -5795,6 +5953,10 @@ impl eframe::App for RustyBoxApp {
             let mut save_te = false;
             egui::Window::new(if self.editing_tunnel_idx.is_some() { tr(lang, "✏ Edit SSH Tunnel", "✏ Sửa đường hầm SSH") } else { tr(lang, "➕ New SSH Tunnel", "➕ Tạo đường hầm SSH mới") })
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(680.0, 480.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -5948,7 +6110,8 @@ impl eframe::App for RustyBoxApp {
                 .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(840.0, 560.0))
                 .resizable(true)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr(lang, "Quick executable DevOps scripts & commands with placeholder variables", "Các lệnh & script DevOps chạy nhanh có hỗ trợ biến tham số")).size(12.5).color(Color32::from_rgb(148, 163, 184)));
@@ -6120,8 +6283,11 @@ impl eframe::App for RustyBoxApp {
             egui::Window::new(if self.editing_snippet_idx.is_some() { tr(lang, "✏ Edit Snippet", "✏ Sửa đoạn lệnh") } else { tr(lang, "➕ Add New Snippet", "➕ Thêm đoạn lệnh mới") })
                 .open(&mut open)
                 .collapsible(false)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(620.0, 460.0))
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .show(ctx, |ui| {
                     ui.label(RichText::new(tr(lang, "Configure Reusable Command Template", "Cấu hình mẫu lệnh dùng lại")).strong().size(13.5));
                     ui.add_space(6.0);
@@ -6221,8 +6387,10 @@ impl eframe::App for RustyBoxApp {
                 egui::Window::new(win_title)
                     .open(&mut open)
                     .collapsible(false)
+                    .constrain_to(ctx.screen_rect())
                     .default_size(Vec2::new(480.0, 260.0))
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .default_pos(ctx.screen_rect().center())
                     .show(ctx, |ui| {
                         ui.label(RichText::new(tr(lang, "Provide values for command template:", "Nhập giá trị cho mẫu lệnh:")).strong());
                         ui.add_space(4.0);
@@ -6237,10 +6405,19 @@ impl eframe::App for RustyBoxApp {
                             });
 
                         ui.add_space(6.0);
+                        let snip_var_focus_id = egui::Id::new("snippet_vars_autofocus");
+                        let focused_once: bool = ui.data(|d| d.get_temp(snip_var_focus_id)).unwrap_or(false);
                         egui::Grid::new("snippet_var_fields_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                            for (var_name, var_val) in &mut self.active_var_fields {
+                            for (idx, (var_name, var_val)) in self.active_var_fields.iter_mut().enumerate() {
                                 ui.label(RichText::new(format!("{{{{{}}}}}:", var_name)).strong().color(Color32::from_rgb(251, 191, 36)));
-                                ui.add(TextEdit::singleline(var_val).desired_width(260.0));
+                                let r = ui.add(TextEdit::singleline(var_val).desired_width(260.0));
+                                if idx == 0 && !focused_once {
+                                    r.request_focus();
+                                    ui.data_mut(|d| d.insert_temp(snip_var_focus_id, true));
+                                }
+                                if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                    submit_vars = true;
+                                }
                                 ui.end_row();
                             }
                         });
@@ -6265,16 +6442,29 @@ impl eframe::App for RustyBoxApp {
                     if self.active_var_is_run {
                         let cmd_to_run = format!("{}\n", replaced_cmd);
                         self.execute_terminal_command(&cmd_to_run);
-                        self.status_toast = Some((format!("Executed snippet: {}", snip.name), std::time::Instant::now()));
+                        let msg = match lang {
+                            AppLanguage::English => format!("Executed snippet: {}", snip.name),
+                            AppLanguage::Vietnamese => format!("Đã chạy đoạn lệnh: {}", snip.name),
+                        };
+                        self.status_toast = Some((msg, std::time::Instant::now()));
                     } else {
                         let cmd_to_insert = format!("{} ", replaced_cmd);
                         self.execute_terminal_command(&cmd_to_insert);
-                        self.status_toast = Some((format!("Inserted snippet: {}", snip.name), std::time::Instant::now()));
+                        let msg = match lang {
+                            AppLanguage::English => format!("Inserted snippet: {}", snip.name),
+                            AppLanguage::Vietnamese => format!("Đã chèn đoạn lệnh: {}", snip.name),
+                        };
+                        self.status_toast = Some((msg, std::time::Instant::now()));
                     }
                     close_vars = true;
                 }
             }
             self.show_snippet_vars = open && !close_vars;
+            if !self.show_snippet_vars {
+                ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("snippet_vars_autofocus")));
+            }
+        } else {
+            ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("snippet_vars_autofocus")));
         }
 
         // =========================================================================
@@ -6287,11 +6477,14 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "🎨 Auto-Highlight Keywords (ZOC Style)", "🎨 Tự động tô màu từ khóa (kiểu ZOC)"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(720.0, 560.0))
                 .min_width(660.0)
                 .max_width(740.0)
                 .resizable(true)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         let prev_enabled = self.highlight_rules_enabled;
@@ -6526,6 +6719,10 @@ impl eframe::App for RustyBoxApp {
             let mut close_kg = false;
             egui::Window::new(tr(lang, "🔑 RustyBox KeyGen - SSH Key Generator", "🔑 RustyBox KeyGen - Trình tạo khóa SSH"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(560.0, 440.0))
                 .show(ctx, |ui| {
                     ui.label(RichText::new(tr(lang, "Generate OpenSSH Public / Private Key Pairs", "Tạo cặp khóa công khai / riêng tư chuẩn OpenSSH")).strong());
@@ -6591,6 +6788,9 @@ impl eframe::App for RustyBoxApp {
             let mut close_pg = false;
             egui::Window::new(tr(lang, "🗝 Random Password Generator", "🗝 Trình tạo mật khẩu ngẫu nhiên"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(480.0, 320.0))
                 .show(ctx, |ui| {
                     ui.label(RichText::new(tr(lang, "Generate Cryptographically Strong Passwords", "Tạo mật khẩu ngẫu nhiên độ an toàn cao")).strong());
@@ -6639,6 +6839,10 @@ impl eframe::App for RustyBoxApp {
             let mut close_df = false;
             egui::Window::new(tr(lang, "📄 File Comparison (RustyBox Diff)", "📄 So sánh tệp & văn bản (RustyBox Diff)"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(660.0, 480.0))
                 .show(ctx, |ui| {
                     ui.label(RichText::new(tr(lang, "Visual Text & Configuration Diff Tool", "Công cụ so sánh trực quan văn bản & tệp cấu hình")).strong());
@@ -6710,6 +6914,10 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "📦 RustyBox Apt Package Manager", "📦 Trình quản lý gói RustyBox Apt"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(620.0, 440.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -6766,6 +6974,9 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "⚡ Manage Sysadmin Quick Macros", "⚡ Quản lý Macro thao tác nhanh"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(480.0, 360.0))
                 .show(ctx, |ui| {
                     ui.label(tr(lang, "Add, remove, or customize single-click terminal macros:", "Thêm, xóa hoặc tùy chỉnh các lệnh Macro chạy chỉ với 1 lần nhấn:"));
@@ -6825,6 +7036,7 @@ impl eframe::App for RustyBoxApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
+                .constrain_to(ctx.screen_rect())
                 .fixed_size(Vec2::new(480.0, 0.0))
                 .pivot(egui::Align2::CENTER_CENTER)
                 .default_pos(ctx.screen_rect().center())
@@ -7437,8 +7649,10 @@ impl eframe::App for RustyBoxApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
+                .constrain_to(ctx.screen_rect())
                 .default_size(Vec2::new(480.0, 300.0))
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .show(ctx, |ui| {
                     ui.group(|ui| {
                         ui.set_width(ui.available_width());
@@ -7755,7 +7969,11 @@ impl eframe::App for RustyBoxApp {
             let mut close_dialog = false;
             egui::Window::new(tr(lang, "⌨ Keyboard Shortcuts (Hotkeys Reference)", "⌨ Phím tắt hệ thống (Tra cứu nhanh)"))
                 .open(&mut open)
-                .default_size(Vec2::new(480.0, 380.0))
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
+                .default_size(Vec2::new(540.0, 460.0))
                 .show(ctx, |ui| {
                     ui.label(RichText::new(tr(lang, "Default Keyboard Shortcuts:", "Phím tắt mặc định:")).strong());
                     ui.separator();
@@ -7763,26 +7981,31 @@ impl eframe::App for RustyBoxApp {
                     ScrollArea::vertical().show(ui, |ui| {
                         let shortcuts = [
                             ("Ctrl + T", tr(lang, "Open new Local Terminal tab", "Mở tab Terminal cục bộ mới")),
+                            ("Ctrl + I", tr(lang, "Import SSH / MobaXterm / JSON sessions", "Nhập cấu hình SSH / MobaXterm / JSON")),
                             ("Ctrl + Shift + W", tr(lang, "Close active tab (or Ctrl+W if exited)", "Đóng tab đang mở (hoặc Ctrl+W nếu đã thoát)")),
-                            ("Ctrl + PageUp/Down", tr(lang, "Switch between terminal tabs", "Chuyển đổi qua lại giữa các tab Terminal")),
+                            ("Ctrl + Tab / PageDn", tr(lang, "Switch to next terminal tab", "Chuyển sang tab Terminal tiếp theo")),
+                            ("Ctrl + Shift+Tab / PgUp", tr(lang, "Switch to previous terminal tab", "Quay lại tab Terminal trước")),
+                            ("Ctrl + 1..9", tr(lang, "Jump directly to terminal tab 1..9", "Chuyển nhanh tới tab Terminal số 1..9")),
+                            ("Double-Click Tab", tr(lang, "Rename terminal tab", "Đổi tên tab Terminal")),
                             ("Ctrl + Shift + C/V", tr(lang, "Copy / Paste terminal text", "Sao chép / Dán văn bản Terminal")),
-                            ("Ctrl + F", tr(lang, "Find in active terminal screen buffer", "Tìm kiếm trong bộ đệm Terminal hiện tại")),
+                            ("Ctrl + F", tr(lang, "Find in active terminal / built-in editor", "Tìm kiếm trong Terminal hiện tại / Trình soạn thảo")),
                             ("Ctrl + L", tr(lang, "Clear terminal screen buffer", "Xóa trắng màn hình Terminal")),
-                            ("Ctrl + C", tr(lang, "Send SIGINT interrupt signal to process", "Gửi tín hiệu ngắt SIGINT tới tiến trình")),
+                            ("Ctrl + C", tr(lang, "Copy selection or send SIGINT interrupt", "Sao chép vùng chọn hoặc gửi tín hiệu ngắt SIGINT")),
                             ("Ctrl + D", tr(lang, "Send EOF (End of File) / logout", "Gửi EOF (Kết thúc tệp) / đăng xuất")),
                             ("Ctrl + Z", tr(lang, "Send SIGTSTP suspend signal", "Gửi tín hiệu tạm dừng SIGTSTP")),
-                            ("Ctrl + A", tr(lang, "Move cursor to beginning of line", "Di chuyển con trỏ về đầu dòng")),
-                            ("Ctrl + E", tr(lang, "Move cursor to end of line", "Di chuyển con trỏ về cuối dòng")),
-                            ("Ctrl + K", tr(lang, "Cut text from cursor to end of line", "Cắt văn bản từ con trỏ đến cuối dòng")),
-                            ("Ctrl + U", tr(lang, "Cut whole line before cursor", "Cắt toàn bộ dòng trước con trỏ")),
+                            ("Ctrl + A / E", tr(lang, "Move cursor to start / end of line", "Di chuyển con trỏ về đầu / cuối dòng")),
+                            ("Ctrl + K / U", tr(lang, "Cut to end of line / before cursor", "Cắt văn bản đến cuối dòng / trước con trỏ")),
                             ("Ctrl + + / -", tr(lang, "Zoom in / out terminal font size", "Phóng to / thu nhỏ cỡ chữ Terminal")),
-                            ("Ctrl + Shift + +/-", tr(lang, "Scale entire application UI", "Phóng to / thu nhỏ toàn bộ giao diện")),
+                            ("Ctrl + Shift + + / -", tr(lang, "Scale entire application UI", "Phóng to / thu nhỏ toàn bộ giao diện")),
+                            ("Ctrl + 0", tr(lang, "Reset application UI zoom to 100%", "Đặt lại tỉ lệ giao diện về 100%")),
+                            ("F2 (Sidebar / SFTP)", tr(lang, "Rename selected session or SFTP file/folder", "Đổi tên phiên kết nối hoặc tệp/thư mục SFTP đang chọn")),
+                            ("Backspace / F5 / Enter", tr(lang, "SFTP: parent folder / refresh / open or edit", "SFTP: lên thư mục cha / làm mới / mở hoặc sửa")),
                             (tr(lang, "Right Click", "Chuột phải"), tr(lang, "Context Menu: Copy, Paste, Clear, Save output", "Menu ngữ cảnh: Sao chép, Dán, Xóa, Lưu đầu ra")),
                         ];
 
                         for (key, desc) in shortcuts {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("{:15}", key)).monospace().color(Color32::from_rgb(100, 200, 255)).strong());
+                                ui.label(RichText::new(format!("{:23}", key)).monospace().color(Color32::from_rgb(100, 200, 255)).strong());
                                 ui.label(desc);
                             });
                         }
@@ -7805,13 +8028,16 @@ impl eframe::App for RustyBoxApp {
             let lang = self.language;
             egui::Window::new(tr(lang, "ℹ About RustyBox", "ℹ Giới thiệu RustyBox"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
                 .default_size(Vec2::new(480.0, 320.0))
                 .show(ctx, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.heading("🚀 RustyBox");
                         ui.label(RichText::new(tr(lang, "Complete Remote Toolbox & Terminal Suite in Pure Rust", "Bộ công cụ Terminal & Quản trị từ xa toàn diện viết bằng Rust")).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "Version v1.42", "Phiên bản v1.42")).color(Color32::from_rgb(147, 197, 253)).strong());
+                        ui.label(RichText::new(tr(lang, "Version v1.43", "Phiên bản v1.43")).color(Color32::from_rgb(147, 197, 253)).strong());
                         ui.add_space(8.0);
                         ui.label(tr(lang, "High-performance, zero-install, lightweight remote terminal toolbox.", "Gọn nhẹ, hiệu năng cao, không cần cài đặt."));
                         ui.label(tr(lang, "Runs natively on Windows, macOS, and Linux.", "Chạy trực tiếp trên Windows, macOS và Linux."));
@@ -7858,6 +8084,7 @@ impl eframe::App for RustyBoxApp {
             egui::Window::new(tr(lang, "👤 Connect as...", "👤 Kết nối bằng tài khoản khác..."))
                 .collapsible(false)
                 .resizable(false)
+                .constrain_to(ctx.screen_rect())
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_width(320.0)
                 .show(ctx, |ui| {
@@ -7903,6 +8130,7 @@ impl eframe::App for RustyBoxApp {
             egui::Window::new(tr(lang, "✏️ Rename session", "✏️ Đổi tên phiên"))
                 .collapsible(false)
                 .resizable(false)
+                .constrain_to(ctx.screen_rect())
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_width(320.0)
                 .show(ctx, |ui| {
@@ -7943,6 +8171,7 @@ impl eframe::App for RustyBoxApp {
             egui::Window::new(tr(lang, "📁 Rename folder", "📁 Đổi tên thư mục"))
                 .collapsible(false)
                 .resizable(false)
+                .constrain_to(ctx.screen_rect())
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_width(320.0)
                 .show(ctx, |ui| {
@@ -7985,6 +8214,7 @@ impl eframe::App for RustyBoxApp {
             egui::Window::new(tr(lang, "✏ Rename Tab", "✏ Đổi tên Tab"))
                 .collapsible(false)
                 .resizable(false)
+                .constrain_to(ctx.screen_rect())
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_width(320.0)
                 .show(ctx, |ui| {
