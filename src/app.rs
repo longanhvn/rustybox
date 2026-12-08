@@ -19,6 +19,139 @@ use egui::{
 };
 use std::collections::BTreeMap;
 
+#[cfg(target_os = "windows")]
+mod win32_dpi_fix {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct WindowPos {
+        hwnd: isize,
+        hwnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    }
+
+    const GWLP_WNDPROC: i32 = -4;
+    const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+    const WM_DPICHANGED: u32 = 0x02E0;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+
+    static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    thread_local! {
+        static IN_DPI_CHANGED: Cell<bool> = const { Cell::new(false) };
+        static PENDING_SUGGESTED_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
+    }
+
+    unsafe extern "system" {
+        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+        fn CallWindowProcW(
+            lp_prev_wnd_func: isize,
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+        fn IsZoomed(hwnd: isize) -> i32;
+    }
+
+    pub fn install(cc: &eframe::CreationContext<'_>) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+            _ => 0,
+        };
+        if hwnd == 0 || SUBCLASSED_HWND.load(Ordering::Acquire) == hwnd {
+            return;
+        }
+        unsafe {
+            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, dpi_wndproc as *const () as isize);
+            if prev != 0 {
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+                SUBCLASSED_HWND.store(hwnd, Ordering::Release);
+            }
+        }
+    }
+
+    unsafe extern "system" fn dpi_wndproc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+        if orig == 0 {
+            return 0;
+        }
+
+        if msg == WM_NCDESTROY {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig);
+            }
+            SUBCLASSED_HWND.store(0, Ordering::Release);
+            ORIG_WNDPROC.store(0, Ordering::Release);
+            return unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) };
+        }
+
+        if msg == WM_DPICHANGED && lparam != 0 {
+            // Drop nested re-entrant WM_DPICHANGED to break winit 0.30.13 resize feedback loops
+            if IN_DPI_CHANGED.with(|c| c.get()) {
+                return 0;
+            }
+            let suggested = unsafe { *(lparam as *const Rect) };
+            let sw = suggested.right - suggested.left;
+            let sh = suggested.bottom - suggested.top;
+            let valid = (200..=7680).contains(&sw) && (150..=4320).contains(&sh);
+
+            IN_DPI_CHANGED.with(|c| c.set(true));
+            if valid && unsafe { IsZoomed(hwnd) } == 0 {
+                PENDING_SUGGESTED_RECT.with(|c| c.set(Some(suggested)));
+            }
+            let res = unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) };
+            PENDING_SUGGESTED_RECT.with(|c| c.set(None));
+            IN_DPI_CHANGED.with(|c| c.set(false));
+            return res;
+        }
+
+        if msg == WM_WINDOWPOSCHANGING && lparam != 0 {
+            // Override winit 0.30.13's buggy conservative_rect + wrong-monitor nudge
+            // with Windows' exact WM_DPICHANGED suggested_rect (issues #4573, #4600)
+            let wp = unsafe { &mut *(lparam as *mut WindowPos) };
+            if (wp.flags & (SWP_NOMOVE | SWP_NOSIZE)) == 0
+                && let Some(sr) = PENDING_SUGGESTED_RECT.with(|c| c.take())
+            {
+                wp.x = sr.left;
+                wp.y = sr.top;
+                wp.cx = sr.right - sr.left;
+                wp.cy = sr.bottom - sr.top;
+            }
+        }
+
+        unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win32_dpi_fix {
+    pub fn install(_cc: &eframe::CreationContext<'_>) {}
+}
+
 /// Extracts a working directory path from terminal window titles (e.g. OSC 0/2 set by bash `\u@\h: \w` or Windows cmd/PowerShell).
 pub fn extract_cwd_from_title(title: &str) -> Option<String> {
     let raw = title.trim();
@@ -636,6 +769,7 @@ impl RustyBoxApp {
         cc.egui_ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
         cc.egui_ctx.set_visuals(visuals);
         cc.egui_ctx.set_zoom_factor(ui_scale);
+        win32_dpi_fix::install(cc);
 
         // Note: Do not spawn a background local terminal on startup to avoid
         // any brief console flash (conhost.exe) on Windows. The user starts at Home Dashboard.
@@ -2427,7 +2561,7 @@ impl eframe::App for RustyBoxApp {
                         .inner_margin(egui::Margin::symmetric(5.0, 1.5))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("v1.43")
+                                RichText::new("v1.44")
                                     .color(Color32::from_rgb(147, 197, 253))
                                     .size(10.5)
                                     .strong(),
@@ -8037,7 +8171,7 @@ impl eframe::App for RustyBoxApp {
                         ui.heading("🚀 RustyBox");
                         ui.label(RichText::new(tr(lang, "Complete Remote Toolbox & Terminal Suite in Pure Rust", "Bộ công cụ Terminal & Quản trị từ xa toàn diện viết bằng Rust")).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "Version v1.43", "Phiên bản v1.43")).color(Color32::from_rgb(147, 197, 253)).strong());
+                        ui.label(RichText::new(tr(lang, "Version v1.44", "Phiên bản v1.44")).color(Color32::from_rgb(147, 197, 253)).strong());
                         ui.add_space(8.0);
                         ui.label(tr(lang, "High-performance, zero-install, lightweight remote terminal toolbox.", "Gọn nhẹ, hiệu năng cao, không cần cài đặt."));
                         ui.label(tr(lang, "Runs natively on Windows, macOS, and Linux.", "Chạy trực tiếp trên Windows, macOS và Linux."));

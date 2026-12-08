@@ -100,7 +100,7 @@ fn install_crash_panic_hook() {
             use std::io::Write;
             let _ = writeln!(
                 f,
-                "=== RustyBox v1.43 Panic @ {} ===\nThread: {}\nLocation: {}\nReason: {}\nBacktrace:\n{}\n",
+                "=== RustyBox v1.44 Panic @ {} ===\nThread: {}\nLocation: {}\nReason: {}\nBacktrace:\n{}\n",
                 ts, thread_name, location, payload, bt
             );
             let _ = f.flush();
@@ -156,7 +156,7 @@ fn build_windows_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 fn build_viewport(app_icon: egui::IconData) -> ViewportBuilder {
     ViewportBuilder::default()
         .with_app_id("rustybox")
-        .with_title("RustyBox v1.43 - Remote Toolbox & Terminal")
+        .with_title("RustyBox v1.44 - Remote Toolbox & Terminal")
         .with_icon(app_icon)
         .with_drag_and_drop(true)
         .with_maximized(true)

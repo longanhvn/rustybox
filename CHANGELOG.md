@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.44] - 2026-12-08
+
+### Windows Mixed-DPI Multi-Monitor Drag Fix
+- **Fix `winit 0.30.13` `WM_DPICHANGED` Resize/Straddling Feedback Loop (`src/app.rs`, `Cargo.toml`):**
+  - Installed a Windows-only `GWLP_WNDPROC` subclass (`win32_dpi_fix`) on the root HWND that lets `winit` update `scale_factor` and forward `ScaleFactorChanged` to `egui`, while intercepting `winit`'s subsequent `WM_WINDOWPOSCHANGING` to apply Windows' exact `WM_DPICHANGED` `suggested_rect` (for non-maximized windows) and dropping nested re-entrant `WM_DPICHANGED` messages.
+  - Eliminates runaway resizing, boundary straddling, and UI distortion when dragging RustyBox back and forth across mixed-DPI monitors (e.g., 150% ↔ 100%).
+- **Includes all `v1.43` UX & Ergonomics Improvements (since public release `v1.42`):**
+  - Terminal `Ctrl+F` auto-scroll, focus retention on `Enter`/`Shift+Enter`, clean `Esc` dismiss, copy toast on all keyboard copy shortcuts, disconnected tab action banner (`Reconnect` / `Close`), and overlay click-through guard.
+  - Global `Ctrl+Tab` / `Ctrl+1..9` tab switching isolated from open modals, double-click tab rename, `F2` session rename, draggable screen-clamped modals, SFTP keyboard workflow (`Backspace` / `F5` / `F2` / `Enter`) and disabled-state affordances, `wgpu` `SurfaceError::Outdated -> RecreateSurface`, `min_inner_size` `560×400`, and `140ms` debounced PTY resize.
+
+---
+
 ## [v1.43] - 2026-12-06
 
 ### UX Polish & Ergonomics
