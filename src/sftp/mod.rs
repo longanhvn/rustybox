@@ -814,8 +814,19 @@ impl FileExplorer {
             let mut events = Vec::new();
             {
                 let c = sess.client.lock();
-                while let Some(evt) = c.try_recv() {
-                    events.push(evt);
+                loop {
+                    match c.try_recv_result() {
+                        Ok(evt) => events.push(evt),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            if sess.is_connected || sess.is_loading {
+                                events.push(SftpEvent::ConnectionFailed(
+                                    "SFTP worker thread disconnected unexpectedly".to_string(),
+                                ));
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             if !events.is_empty() {
@@ -1222,11 +1233,15 @@ impl FileExplorer {
                     let s = self.current_path.to_string_lossy().replace('/', "\\");
                     let trimmed = s.trim_end_matches('\\');
                     if let Some(pos) = trimmed.rfind('\\') {
-                        if pos <= 2 && trimmed.contains(':') {
-                            format!("{}\\", &trimmed[..=2])
+                        if pos == 2 && trimmed.as_bytes().get(1) == Some(&b':') {
+                            format!("{}\\", &trimmed[..pos])
+                        } else if pos == 0 {
+                            "\\".to_string()
                         } else {
                             trimmed[..pos].to_string()
                         }
+                    } else if trimmed.len() == 2 && trimmed.as_bytes().get(1) == Some(&b':') {
+                        format!("{}\\", trimmed)
                     } else {
                         s
                     }

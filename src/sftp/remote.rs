@@ -247,6 +247,10 @@ impl RemoteSftpClient {
     pub fn try_recv(&self) -> Option<SftpEvent> {
         self.event_rx.try_recv().ok()
     }
+
+    pub fn try_recv_result(&self) -> Result<SftpEvent, std::sync::mpsc::TryRecvError> {
+        self.event_rx.try_recv()
+    }
 }
 
 pub fn is_fatal_ssh_error(err: &str) -> bool {
@@ -810,7 +814,7 @@ fn run_sftp_worker(
                         Ok(lf) => match sftp.create(Path::new(&remote_part)) {
                             Ok(mut rf) => {
                                 let mut lf = std::io::BufReader::with_capacity(512 * 1024, lf);
-                                let mut buffer = [0u8; 512 * 1024];
+                                let mut buffer = vec![0u8; 512 * 1024];
                                 let mut transferred = 0u64;
                                 let start_time = Instant::now();
                                 let mut last_report = Instant::now();
@@ -952,7 +956,7 @@ fn run_sftp_worker(
                         Ok(mut rf) => match std::fs::File::create(&local_part) {
                             Ok(lf) => {
                                 let mut lf = std::io::BufWriter::with_capacity(512 * 1024, lf);
-                                let mut buffer = [0u8; 512 * 1024];
+                                let mut buffer = vec![0u8; 512 * 1024];
                                 let mut transferred = 0u64;
                                 let start_time = Instant::now();
                                 let mut last_report = Instant::now();
@@ -1016,7 +1020,15 @@ fn run_sftp_worker(
                                     let _ = event_tx.send(SftpEvent::OperationError(format!("Local flush error: {}", e)));
                                 } else {
                                     drop(lf);
-                                    match std::fs::rename(&local_part, &local_path) {
+                                    let rename_res = std::fs::rename(&local_part, &local_path).or_else(|e| {
+                                        if local_path.exists() {
+                                            let _ = std::fs::remove_file(&local_path);
+                                            std::fs::rename(&local_part, &local_path)
+                                        } else {
+                                            Err(e)
+                                        }
+                                    });
+                                    match rename_res {
                                         Ok(_) => {
                                             let _ = event_tx.send(SftpEvent::TransferFinished(format!("Downloaded to '{}'", local_path.display())));
                                         }
@@ -1095,13 +1107,19 @@ fn upload_dir_recursive(
     let mut all_files = Vec::new();
     let mut total_bytes = 0u64;
 
+    const MAX_RECURSION_DEPTH: usize = 64;
+
     fn collect_dir_entries(
         base: &Path,
         dir: &Path,
+        depth: usize,
         all_dirs: &mut Vec<PathBuf>,
         all_files: &mut Vec<(PathBuf, PathBuf, u64)>,
         total_bytes: &mut u64,
     ) -> Result<(), String> {
+        if depth > MAX_RECURSION_DEPTH {
+            return Err("Directory nesting exceeds maximum depth (64)".to_string());
+        }
         let entries = std::fs::read_dir(dir)
             .map_err(|e| format!("Cannot read local dir '{}': {}", dir.display(), e))?;
         for entry_res in entries {
@@ -1119,7 +1137,7 @@ fn upload_dir_recursive(
                 .map_err(|e| format!("Cannot inspect '{}': {}", p.display(), e))?;
             if ft.is_dir() {
                 all_dirs.push(rel);
-                collect_dir_entries(base, &p, all_dirs, all_files, total_bytes)?;
+                collect_dir_entries(base, &p, depth + 1, all_dirs, all_files, total_bytes)?;
             } else if ft.is_file() {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 *total_bytes += len;
@@ -1129,7 +1147,7 @@ fn upload_dir_recursive(
         Ok(())
     }
 
-    collect_dir_entries(local_dir, local_dir, &mut all_dirs, &mut all_files, &mut total_bytes)?;
+    collect_dir_entries(local_dir, local_dir, 0, &mut all_dirs, &mut all_files, &mut total_bytes)?;
 
     let _ = sftp.mkdir(Path::new(remote_base), 0o755);
     for d in &all_dirs {
@@ -1142,6 +1160,8 @@ fn upload_dir_recursive(
     let mut last_report = Instant::now();
     let mut transferred = 0u64;
     let file_count = all_files.len();
+
+    let mut buffer = vec![0u8; 512 * 1024];
 
     for (src, rel, _) in all_files {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -1159,7 +1179,6 @@ fn upload_dir_recursive(
             .create(Path::new(&dest_str))
             .map_err(|e| format!("Cannot create remote file '{}': {}", dest_str, e))?;
 
-        let mut buffer = [0u8; 512 * 1024];
         loop {
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err("Upload cancelled by user.".to_string());
@@ -1204,9 +1223,13 @@ fn collect_remote_entries(
     sftp: &ssh2::Sftp,
     remote_dir: &Path,
     base_dir: &Path,
+    depth: usize,
     dirs: &mut Vec<PathBuf>,
     files: &mut Vec<(PathBuf, PathBuf, u64)>,
 ) -> Result<(), String> {
+    if depth > 64 {
+        return Err("Remote directory nesting exceeds maximum depth (64)".to_string());
+    }
     let list = sftp.readdir(remote_dir).map_err(|e| e.to_string())?;
     for (p, stat) in list {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1217,7 +1240,7 @@ fn collect_remote_entries(
             let is_symlink = stat.perm.map(|perm| (perm & 0o170000) == 0o120000).unwrap_or(false);
             if stat.is_dir() && !is_symlink {
                 dirs.push(rel.to_path_buf());
-                collect_remote_entries(sftp, &p, base_dir, dirs, files)?;
+                collect_remote_entries(sftp, &p, base_dir, depth + 1, dirs, files)?;
             } else {
                 let sz = stat.size.unwrap_or(0);
                 files.push((p.clone(), rel.to_path_buf(), sz));
@@ -1241,7 +1264,7 @@ fn download_dir_recursive(
 
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    collect_remote_entries(sftp, remote_dir, remote_dir, &mut dirs, &mut files)?;
+    collect_remote_entries(sftp, remote_dir, remote_dir, 0, &mut dirs, &mut files)?;
 
     let total_bytes: u64 = files.iter().map(|f| f.2).sum();
     std::fs::create_dir_all(local_dest)
@@ -1256,6 +1279,7 @@ fn download_dir_recursive(
     let mut last_report = Instant::now();
     let mut transferred = 0u64;
     let file_count = files.len();
+    let mut buffer = vec![0u8; 512 * 1024];
 
     for (rem_f, rel_f, _) in files {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -1272,7 +1296,6 @@ fn download_dir_recursive(
             .map_err(|e| format!("Cannot create local file '{}': {}", loc_f.display(), e))?;
         let mut lf = std::io::BufWriter::with_capacity(512 * 1024, lf);
 
-        let mut buffer = [0u8; 512 * 1024];
         loop {
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err("Download cancelled by user.".to_string());
@@ -1396,22 +1419,41 @@ fn remove_sftp_dir_recursive(sftp: &ssh2::Sftp, dir_path: &Path, depth: u32) -> 
     sftp.rmdir(dir_path).map_err(|e| e.to_string())
 }
 
+fn connect_tcp_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
+    if let Ok(sock_addr) = addr.parse::<std::net::SocketAddr>() {
+        return TcpStream::connect_timeout(&sock_addr, timeout)
+            .map_err(|e| format!("Cannot connect TCP to {}: {}", addr, e));
+    }
+
+    use std::net::ToSocketAddrs;
+    let resolved: Vec<std::net::SocketAddr> = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("Invalid address '{}': DNS lookup failed: {}", addr, e))?
+        .collect();
+    if resolved.is_empty() {
+        return Err(format!("Invalid address '{}': No IP resolved", addr));
+    }
+
+    let mut last_err = None;
+    for sock_addr in resolved {
+        match TcpStream::connect_timeout(&sock_addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    Err(format!(
+        "Cannot connect TCP to {}: {}",
+        addr,
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "connection failed".to_string())
+    ))
+}
+
 fn connect_sftp(cfg: &SftpTargetConfig) -> Result<(ssh2::Session, ssh2::Sftp), String> {
     let addr = format!("{}:{}", cfg.host, cfg.port);
-    let tcp = TcpStream::connect_timeout(
-        &addr
-            .parse()
-            .or_else(|_| {
-                use std::net::ToSocketAddrs;
-                addr.to_socket_addrs()
-                    .map_err(|e| format!("DNS lookup failed: {}", e))?
-                    .next()
-                    .ok_or_else(|| "No IP resolved".to_string())
-            })
-            .map_err(|e| format!("Invalid address '{}': {}", addr, e))?,
-        Duration::from_secs(8),
-    )
-    .map_err(|e| format!("Cannot connect TCP to {}: {}", addr, e))?;
+    let tcp = connect_tcp_with_timeout(&addr, Duration::from_secs(8))?;
 
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
@@ -1422,6 +1464,7 @@ fn connect_sftp(cfg: &SftpTargetConfig) -> Result<(ssh2::Session, ssh2::Sftp), S
 
     let mut sess = ssh2::Session::new().map_err(|e| format!("Failed to create SSH session: {}", e))?;
     sess.set_tcp_stream(tcp);
+    sess.set_timeout(30_000);
     sess.handshake().map_err(|e| format!("SSH handshake failed: {}", e))?;
 
     // Try authentication

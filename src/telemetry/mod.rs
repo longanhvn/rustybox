@@ -96,7 +96,9 @@ impl TabTelemetry {
             net_rate: None,
             is_remote: false,
             is_connected: true,
-            last_updated: Instant::now() - std::time::Duration::from_secs(10),
+            last_updated: Instant::now()
+                .checked_sub(std::time::Duration::from_secs(10))
+                .unwrap_or_else(Instant::now),
         }
     }
 
@@ -149,7 +151,7 @@ pub fn format_net_speed(bps: f32) -> String {
 /// Formats uptime string nicely for status bar display
 pub fn format_uptime_string(raw: &str) -> String {
     let clean = raw.trim();
-    let lower = clean.to_lowercase();
+    let lower = clean.to_ascii_lowercase();
     let without_up = if let Some(pos) = lower.find("up ") {
         clean[pos + 3..].trim()
     } else {
@@ -668,5 +670,13 @@ eth0: 1204800   150    0    0    0     0          0         0   909600    150   
         assert_eq!(remote_telem.uptime, Some("Up: 5d 2h".into()));
         assert_eq!(remote_telem.disk_pct, Some(42));
         assert_eq!(remote_telem.net_rate, Some("▲1.2M  ▼450K".into()));
+    }
+
+    #[test]
+    fn test_format_uptime_string_unicode_case_expansion_safe() {
+        // Turkish dotted capital İ (2 bytes) expands to 3 bytes under to_lowercase();
+        // must never panic when slicing around "up ".
+        let out = format_uptime_string("İİ up 2 days, 4 hours");
+        assert_eq!(out, "Up: 2d 4h");
     }
 }

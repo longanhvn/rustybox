@@ -85,6 +85,21 @@ impl Editor {
         self.content != self.original_content
     }
 
+    /// Closes the editor and releases large text buffers back to the allocator.
+    pub fn close_and_clear(&mut self) {
+        self.open = false;
+        self.show_unsaved_confirm = false;
+        self.show_search = false;
+        self.focus_search = false;
+        self.content.clear();
+        self.content.shrink_to_fit();
+        self.original_content.clear();
+        self.original_content.shrink_to_fit();
+        self.search_query.clear();
+        self.search_matches = 0;
+        self.active_match_idx = 0;
+    }
+
     pub fn mark_saved(&mut self) {
         self.original_content = self.content.clone();
         let target = self
@@ -191,7 +206,7 @@ impl Editor {
             } else if self.is_dirty() {
                 self.show_unsaved_confirm = true;
             } else {
-                self.open = false;
+                self.close_and_clear();
                 return EditorAction::Close;
             }
         }
@@ -509,7 +524,7 @@ impl Editor {
             if self.is_dirty() {
                 self.show_unsaved_confirm = true;
             } else {
-                self.open = false;
+                self.close_and_clear();
                 action = EditorAction::Close;
             }
         }
@@ -550,9 +565,9 @@ impl Editor {
                         remote_label: self.remote_label.clone(),
                     };
                 }
-                self.open = false;
+                self.close_and_clear();
             } else if confirm_exit {
-                self.open = false;
+                self.close_and_clear();
                 action = EditorAction::Close;
             }
 
@@ -632,6 +647,26 @@ mod tests {
         // Second clean should find 0 tabs
         let count2 = editor.clean_tabs_to_spaces(2);
         assert_eq!(count2, 0);
+    }
+
+    #[test]
+    fn test_editor_close_releases_buffers() {
+        let mut editor = Editor::new();
+        let big = "x".repeat(64 * 1024);
+        editor.open_file(PathBuf::from("/tmp/big.log"), big, None);
+        editor.search_query = "xx".to_string();
+        editor.update_search();
+        assert!(editor.open);
+        assert!(editor.content.len() == 64 * 1024);
+
+        editor.close_and_clear();
+        assert!(!editor.open);
+        assert!(editor.content.is_empty());
+        assert!(editor.original_content.is_empty());
+        assert_eq!(editor.content.capacity(), 0);
+        assert_eq!(editor.original_content.capacity(), 0);
+        assert!(editor.search_query.is_empty());
+        assert_eq!(editor.search_matches, 0);
     }
 }
 

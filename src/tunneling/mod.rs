@@ -184,9 +184,25 @@ impl TunnelManager {
             }
 
             match cmd.spawn() {
-                Ok(child) => {
-                    *pid_slot.lock() = Some(child.id());
-                    self.status_messages[idx] = format!("Running (PID {})", child.id());
+                Ok(mut child) => {
+                    let pid = child.id();
+                    *pid_slot.lock() = Some(pid);
+                    self.status_messages[idx] = format!("Running (PID {})", pid);
+                    // Reap child process on exit to prevent zombies and keep active state accurate
+                    let state_reap = Arc::clone(&state);
+                    let pid_slot_reap = Arc::clone(&pid_slot);
+                    let _ = std::thread::Builder::new()
+                        .name(format!("rustybox-tunnel-reap-{}", pid))
+                        .spawn(move || {
+                            let _ = child.wait();
+                            let mut slot = pid_slot_reap.lock();
+                            if *slot == Some(pid) {
+                                *slot = None;
+                                state_reap.store(false, Ordering::Relaxed);
+                            }
+                            drop(slot);
+                            crate::request_ui_repaint();
+                        });
                     return;
                 }
                 Err(e) => {
@@ -236,22 +252,26 @@ impl TunnelManager {
         let pid_opt = self.child_pids[idx].lock().take();
 
         if let Some(pid) = pid_opt {
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/F", "/T", "/PID", &pid.to_string()])
-                    .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = std::process::Command::new("kill")
-                    .args(["-9", &pid.to_string()])
-                    .spawn();
-            }
+            std::thread::spawn(move || {
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &pid.to_string()])
+                        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
+            });
         }
 
         self.status_messages[idx] = "Stopped".to_string();
@@ -289,6 +309,12 @@ impl TunnelManager {
             self.child_pids.remove(idx);
             self.status_messages.remove(idx);
         }
+    }
+}
+
+impl Drop for TunnelManager {
+    fn drop(&mut self) {
+        self.stop_all_tunnels();
     }
 }
 

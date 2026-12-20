@@ -436,54 +436,56 @@ impl NetworkTools {
                                                 };
 
                                                 // Security: Path traversal protection against directory traversal attacks
-                                                let is_safe = match (target.canonicalize(), root_dir.canonicalize()) {
-                                                    (Ok(c_target), Ok(c_root)) => c_target.starts_with(&c_root),
-                                                    _ => false,
+                                                let safe_target = match (target.canonicalize(), root_dir.canonicalize()) {
+                                                    (Ok(c_target), Ok(c_root)) if c_target.starts_with(&c_root) => Some(c_target),
+                                                    _ => None,
                                                 };
 
-                                                if !is_safe {
-                                                    let forbidden = "403 Forbidden: Access Denied";
-                                                    let response = format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", forbidden.len(), forbidden);
-                                                    let _ = socket.write_all(response.as_bytes()).await;
-                                                } else if target.is_dir() {
-                                                    let safe_title = escape_html(path);
-                                                    let mut html = format!("<html><head><title>RustyBox File Server</title><meta charset='utf-8'></head><body style='font-family:sans-serif;background:#1e1e24;color:#eee;padding:20px;'><h2>📁 Index of {}</h2><hr><ul>", safe_title);
-                                                    if let Ok(entries) = std::fs::read_dir(&target) {
-                                                        for entry in entries.flatten() {
-                                                            let name = entry.file_name().to_string_lossy().to_string();
-                                                            let is_dir = entry.path().is_dir();
-                                                            let slash = if is_dir { "/" } else { "" };
-                                                            let href = if path.ends_with('/') {
-                                                                format!("{}{}{}", path, name, slash)
-                                                            } else {
-                                                                format!("{}/{}{}", path, name, slash)
-                                                            };
-                                                            let icon = if is_dir { "📁" } else { "📄" };
-                                                            html.push_str(&format!(
-                                                                "<li>{} <a style='color:#68d391;text-decoration:none;' href='{}'>{}{}</a></li>",
-                                                                icon,
-                                                                escape_html(&href),
-                                                                escape_html(&name),
-                                                                slash
-                                                            ));
+                                                if let Some(canonical_target) = safe_target {
+                                                    if canonical_target.is_dir() {
+                                                        let safe_title = escape_html(path);
+                                                        let mut html = format!("<html><head><title>RustyBox File Server</title><meta charset='utf-8'></head><body style='font-family:sans-serif;background:#1e1e24;color:#eee;padding:20px;'><h2>📁 Index of {}</h2><hr><ul>", safe_title);
+                                                        if let Ok(entries) = std::fs::read_dir(&canonical_target) {
+                                                            for entry in entries.flatten() {
+                                                                let name = entry.file_name().to_string_lossy().to_string();
+                                                                let is_dir = entry.path().is_dir();
+                                                                let slash = if is_dir { "/" } else { "" };
+                                                                let href = if path.ends_with('/') {
+                                                                    format!("{}{}{}", path, name, slash)
+                                                                } else {
+                                                                    format!("{}/{}{}", path, name, slash)
+                                                                };
+                                                                let icon = if is_dir { "📁" } else { "📄" };
+                                                                html.push_str(&format!(
+                                                                    "<li>{} <a style='color:#68d391;text-decoration:none;' href='{}'>{}{}</a></li>",
+                                                                    icon,
+                                                                    escape_html(&href),
+                                                                    escape_html(&name),
+                                                                    slash
+                                                                ));
+                                                            }
                                                         }
-                                                    }
-                                                    html.push_str("</ul><hr><p style='color:#777;font-size:12px;'>Powered by RustyBox HTTP Daemon</p></body></html>");
-                                                    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
-                                                    let _ = socket.write_all(response.as_bytes()).await;
-                                                } else if target.is_file() {
-                                                    if let Ok(mut file) = tokio::fs::File::open(&target).await {
-                                                        let file_len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
-                                                        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", file_len);
-                                                        if socket.write_all(header.as_bytes()).await.is_ok() {
-                                                            let _ = tokio::io::copy(&mut file, &mut socket).await;
+                                                        html.push_str("</ul><hr><p style='color:#777;font-size:12px;'>Powered by RustyBox HTTP Daemon</p></body></html>");
+                                                        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
+                                                        let _ = socket.write_all(response.as_bytes()).await;
+                                                    } else if canonical_target.is_file() {
+                                                        if let Ok(mut file) = tokio::fs::File::open(&canonical_target).await {
+                                                            let file_len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+                                                            let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", file_len);
+                                                            if socket.write_all(header.as_bytes()).await.is_ok() {
+                                                                let _ = tokio::io::copy(&mut file, &mut socket).await;
+                                                            }
+                                                        } else {
+                                                            let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
                                                         }
                                                     } else {
-                                                        let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+                                                        let not_found = "404 Not Found";
+                                                        let response = format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{}", not_found.len(), not_found);
+                                                        let _ = socket.write_all(response.as_bytes()).await;
                                                     }
                                                 } else {
-                                                    let not_found = "404 Not Found";
-                                                    let response = format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{}", not_found.len(), not_found);
+                                                    let forbidden = "403 Forbidden: Access Denied";
+                                                    let response = format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", forbidden.len(), forbidden);
                                                     let _ = socket.write_all(response.as_bytes()).await;
                                                 }
                                             }
@@ -553,13 +555,15 @@ impl NetworkTools {
 
     pub fn send_wol(&mut self) {
         let clean = self.wol_mac.replace([':', '-', '.'], "");
-        if clean.len() != 12 {
+        if !clean.is_ascii() || clean.len() != 12 {
             self.wol_status = Some("❌ Invalid MAC address (expected 12 hex digits)".into());
             return;
         }
         let mut mac_bytes = [0u8; 6];
-        for i in 0..6 {
-            if let Ok(b) = u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16) {
+        for (i, pair) in clean.as_bytes().chunks_exact(2).enumerate() {
+            if let Ok(s) = std::str::from_utf8(pair)
+                && let Ok(b) = u8::from_str_radix(s, 16)
+            {
                 mac_bytes[i] = b;
             } else {
                 self.wol_status = Some("❌ Invalid hex characters in MAC".into());
@@ -713,5 +717,31 @@ mod tests {
         };
         assert!(!is_safe, "Path traversal must be detected and rejected!");
         let _ = std::fs::remove_dir_all(&safe_sub);
+    }
+
+    #[test]
+    fn test_send_wol_rejects_multibyte_utf8_without_panic() {
+        let mut tools = super::NetworkTools::new();
+        // 6 two-byte UTF-8 chars = 12 bytes total; previously panicked on &clean[i*2..i*2+2]
+        tools.wol_mac = "áéíóúý".to_string();
+        tools.send_wol();
+        assert!(
+            tools
+                .wol_status
+                .as_deref()
+                .unwrap_or("")
+                .contains("Invalid MAC"),
+            "Multi-byte UTF-8 MAC should be cleanly rejected without panic"
+        );
+
+        tools.wol_mac = "ZZ:ZZ:ZZ:ZZ:ZZ:ZZ".to_string();
+        tools.send_wol();
+        assert!(
+            tools
+                .wol_status
+                .as_deref()
+                .unwrap_or("")
+                .contains("Invalid hex")
+        );
     }
 }

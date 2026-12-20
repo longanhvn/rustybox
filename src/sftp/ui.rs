@@ -1687,8 +1687,10 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
                 format!("📥 Drop {} item(s) to Copy here", hovered_files_count)
             };
             let dest_str = explorer.current_path.to_string_lossy();
-            let sub_text = if dest_str.len() > 36 {
-                format!("Target: ...{}", &dest_str[dest_str.len().saturating_sub(33)..])
+            let char_count = dest_str.chars().count();
+            let sub_text = if char_count > 36 {
+                let tail: String = dest_str.chars().skip(char_count - 33).collect();
+                format!("Target: ...{}", tail)
             } else {
                 format!("Target: {}", dest_str)
             };

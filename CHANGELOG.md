@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.45] - 2026-12-20
+
+### 10-Round QC/QA Deep Audit: Stability, SFTP/SSH Reliability, Memory & Safety Fixes
+- **SFTP/SSH Connection Reliability & Transfer Safety (`src/sftp/remote.rs`, `src/sftp/mod.rs`, `src/sftp/ui.rs`):**
+  - Added multi-IP DNS fallback in `connect_tcp_with_timeout` (automatically falls back across all resolved IPv6/IPv4 addresses instead of trying only the first IP).
+  - Configured `sess.set_timeout(30_000)` on `ssh2::Session` so stalled/dropped connections never hang the SFTP worker thread indefinitely.
+  - Handled `TryRecvError::Disconnected` explicitly in `poll()` via `try_recv_result()`, immediately clearing `is_loading`/`is_connected` and surfacing an error if the SFTP worker exits unexpectedly.
+  - Moved four 512 KB transfer buffers (`[0u8; 512 * 1024]`) from stack to heap (`vec![0u8; 512 * 1024]`) and reused a single buffer across files in recursive folder uploads/downloads, eliminating Windows stack overflow risk.
+  - Fixed Windows SFTP download overwrite failure (`AlreadyExists` on `std::fs::rename(&local_part, &local_path)`) with a safe remove-and-rename fallback.
+  - Added `MAX_RECURSION_DEPTH = 64` guard to `collect_dir_entries` and `collect_remote_entries` to prevent unbounded directory recursion.
+  - Fixed UTF-8 char-boundary slicing panic on long Unicode/Vietnamese destination paths in the SFTP Drag & Drop overlay (`chars().skip(...)` instead of byte slicing).
+  - Fixed Windows remote `go_up()` edge cases to avoid malformed `C:\\` paths or out-of-bounds slicing.
+- **SSH Tunnel Process Lifecycle & Anti-Zombie (`src/tunneling/mod.rs`):**
+  - Attached a background reaper thread calling `child.wait()` for spawned OpenSSH tunnel processes to eliminate zombie processes on Linux/macOS and immediately sync `Running` → `Stopped` when a tunnel exits early.
+  - Moved `kill`/`taskkill` `.status()` calls to a background thread in `stop_tunnel()` so stopping tunnels never blocks the UI or leaks zombie processes.
+  - Added `impl Drop for TunnelManager` calling `stop_all_tunnels()` to guarantee clean tunnel teardown on exit.
+- **Network Tools Safety (`src/network_tools/mod.rs`):**
+  - Fixed multi-byte UTF-8 slicing panic in `send_wol()` by validating `clean.is_ascii() && clean.len() == 12` and parsing via `as_bytes().chunks_exact(2)`.
+  - Hardened the built-in HTTP File Server to open the `canonicalize()`d `canonical_target` path directly instead of re-opening the uncanonicalized `target` (mitigating symlink TOCTOU).
+- **PTY / SSH ProxyCommand & Quick Editor Memory (`src/terminal/pty_session.rs`, `src/editor/mod.rs`):**
+  - Quoted `gateway_key` paths containing spaces in `ProxyCommand` (`build_ssh_args`) for Windows/macOS user directories with spaces.
+  - Added `Editor::close_and_clear()` to release `content`, `original_content`, and `search_query` buffers (`shrink_to_fit`) whenever Quick Editor closes via `Esc`, `X`, `Save & Close`, or `Discard Changes`.
+- **Startup & Unicode Uptime Safety (`src/telemetry/mod.rs`, `src/app.rs`):**
+  - Replaced `Instant::now() - Duration::from_secs(10)` with `checked_sub(...).unwrap_or_else(Instant::now)` to prevent startup panics on freshly booted Windows machines (< 10s uptime).
+  - Switched `format_uptime_string()` to `to_ascii_lowercase()` before slicing around `"up "` to prevent UTF-8 byte-offset panics on Unicode case expansion.
+- **Tests & Versioning (`Cargo.toml`, `src/main.rs`, `src/app.rs`):**
+  - Bumped version to `v1.45` (`1.45.0`) and added unit tests covering UTF-8 `send_wol`, `Editor::close_and_clear`, Unicode `format_uptime_string`, and spaced `ProxyCommand` key paths (104/104 tests PASS).
+
+---
+
 ## [v1.44] - 2026-12-08
 
 ### Windows Mixed-DPI Multi-Monitor Drag Fix

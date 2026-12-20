@@ -62,8 +62,13 @@ pub fn build_ssh_args(
         let trimmed = jh.trim();
         if !trimmed.is_empty() {
             if let Some(gw_key) = cfg.gateway_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                let key_arg = if gw_key.contains(char::is_whitespace) {
+                    format!("\"{}\"", gw_key.replace('"', "\\\""))
+                } else {
+                    gw_key.to_string()
+                };
                 args.push("-o".to_string());
-                args.push(format!("ProxyCommand=ssh -i {} -W %h:%p {}", gw_key, trimmed));
+                args.push(format!("ProxyCommand=ssh -i {} -W %h:%p {}", key_arg, trimmed));
             } else {
                 args.push("-J".to_string());
                 args.push(trimmed.to_string());
@@ -874,6 +879,23 @@ mod tests {
         assert!(args_gw
             .iter()
             .any(|a| a.starts_with("ProxyCommand=ssh -i /home/user/.ssh/bastion_key")));
+
+        // Gateway key path containing spaces must be quoted in ProxyCommand
+        let cfg_gw_spaces = SshSpawnConfig {
+            gateway_key: Some("C:\\Users\\Long Pc\\.ssh\\bastion_key".to_string()),
+            ..cfg_gw_key
+        };
+        let args_gw_spaces = build_ssh_args(
+            "10.0.0.5",
+            22,
+            "root",
+            None,
+            Some("ops@bastion.local:22"),
+            &cfg_gw_spaces,
+        );
+        assert!(args_gw_spaces
+            .iter()
+            .any(|a| a.contains("ProxyCommand=ssh -i \"C:\\Users\\Long Pc\\.ssh\\bastion_key\"")));
     }
 
     #[cfg(not(target_os = "windows"))]
