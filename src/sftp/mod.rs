@@ -1582,7 +1582,8 @@ impl FileExplorer {
             return;
         }
 
-        let res = if path.is_dir() {
+        let is_real_dir = fs::symlink_metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+        let res = if is_real_dir {
             fs::remove_dir_all(path)
         } else {
             fs::remove_file(path)
@@ -1627,7 +1628,8 @@ impl FileExplorer {
         }
 
         for p in paths {
-            let res = if p.is_dir() {
+            let is_real_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
+            let res = if is_real_dir {
                 fs::remove_dir_all(p)
             } else {
                 fs::remove_file(p)
@@ -1898,16 +1900,26 @@ impl FileExplorer {
                 .extension()
                 .and_then(|e| e.to_str());
 
-            // Generate unique name like `name (1).ext`
-            let mut counter = 1;
+            // Generate unique name like `name (1).ext` (bounded to avoid infinite loops)
+            let mut counter: u32 = 1;
             loop {
-                let new_name = match ext {
-                    Some(e) => format!("{} ({}).{}", stem, counter, e),
-                    None => format!("{} ({})", stem, counter),
+                let new_name = if counter > 10_000 {
+                    let suffix = &uuid::Uuid::new_v4().to_string()[..8];
+                    match ext {
+                        Some(e) => format!("{} ({}).{}", stem, suffix, e),
+                        None => format!("{} ({})", stem, suffix),
+                    }
+                } else {
+                    match ext {
+                        Some(e) => format!("{} ({}).{}", stem, counter, e),
+                        None => format!("{} ({})", stem, counter),
+                    }
                 };
                 let candidate = parent.join(&new_name);
 
-                let collision = if conflict.is_upload {
+                let collision = if counter > 10_000 {
+                    false
+                } else if conflict.is_upload {
                     self.entries.iter().any(|e| e.name == new_name)
                         || self.remote_raw_entries.iter().any(|e| e.name == new_name)
                 } else {
@@ -2158,8 +2170,10 @@ impl FileExplorer {
                 }
                 ExternalOpenMode::DefaultProgram => {
                     use std::os::windows::process::CommandExt;
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", &path_str])
+                    // Use explorer.exe directly instead of `cmd /C start` so filenames
+                    // containing `&`, `|`, `^`, or `%` cannot trigger shell metacharacter parsing.
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(&path_str)
                         .creation_flags(0x08000000)
                         .spawn();
                 }

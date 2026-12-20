@@ -2563,7 +2563,7 @@ impl eframe::App for RustyBoxApp {
                         .inner_margin(egui::Margin::symmetric(5.0, 1.5))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("v1.45")
+                                RichText::new("v1.46")
                                     .color(Color32::from_rgb(147, 197, 253))
                                     .size(10.5)
                                     .strong(),
@@ -5114,7 +5114,7 @@ impl eframe::App for RustyBoxApp {
                         tab_a_idx
                     };
 
-                    let half_height = (ui.available_height() - 10.0) / 2.0;
+                    let half_height = ((ui.available_height() - 10.0) / 2.0).max(20.0);
 
                     ui.vertical(|ui| {
                         ui.allocate_ui_with_layout(
@@ -5162,7 +5162,7 @@ impl eframe::App for RustyBoxApp {
                 }
                 SplitMode::Grid2x2 => {
                     let total_h = ui.available_height();
-                    let half_h = (total_h - 10.0) / 2.0;
+                    let half_h = ((total_h - 10.0) / 2.0).max(20.0);
 
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), half_h),
@@ -5651,20 +5651,28 @@ impl eframe::App for RustyBoxApp {
                             // DNS Lookup
                             ui.label(tr(lang, "Domain Name System (DNS) & Hostname Resolution:", "Phân giải tên miền (DNS) & Hostname:"));
                             ui.separator();
+                            let dns_loading = self.network_tools.is_dns_loading.load(std::sync::atomic::Ordering::Relaxed);
                             ui.horizontal(|ui| {
                                 ui.label(tr(lang, "Hostname / Domain:", "Tên miền / Hostname:"));
                                 ui.add(TextEdit::singleline(&mut self.network_tools.dns_query).desired_width(220.0).hint_text(tr(lang, "e.g. google.com", "VD: google.com")));
-                                if ui.button(tr(lang, "🔍 Resolve IP", "🔍 Phân giải IP")).clicked() {
-                                    self.network_tools.lookup_dns();
+                                if ui.add_enabled(!dns_loading, egui::Button::new(tr(lang, "🔍 Resolve IP", "🔍 Phân giải IP"))).clicked() {
+                                    self.network_tools.lookup_dns(&rt_handle);
+                                }
+                                if dns_loading {
+                                    ui.spinner();
+                                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
                                 }
                             });
                             ui.separator();
                             ui.label(RichText::new(tr(lang, "Resolution Results:", "Kết quả phân giải:")).strong());
                             ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                                if self.network_tools.dns_results.is_empty() {
+                                let dns_results = self.network_tools.dns_results.lock().clone();
+                                if dns_loading && dns_results.is_empty() {
+                                    ui.label(tr(lang, "Resolving...", "Đang phân giải..."));
+                                } else if dns_results.is_empty() {
                                     ui.label(tr(lang, "Enter a hostname and click Resolve IP.", "Nhập tên miền và nhấn Phân giải IP."));
                                 } else {
-                                    for res in &self.network_tools.dns_results {
+                                    for res in &dns_results {
                                         ui.label(RichText::new(res).monospace().color(Color32::from_rgb(56, 189, 248)));
                                     }
                                 }
@@ -7993,7 +8001,13 @@ impl eframe::App for RustyBoxApp {
                                                 .creation_flags(0x08000000)
                                                 .spawn();
                                         }
-                                        #[cfg(not(windows))]
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            let _ = std::process::Command::new("open")
+                                                .arg(&target)
+                                                .spawn();
+                                        }
+                                        #[cfg(all(not(windows), not(target_os = "macos")))]
                                         {
                                             let _ = std::process::Command::new("xdg-open")
                                                 .arg(&target)
@@ -8173,7 +8187,7 @@ impl eframe::App for RustyBoxApp {
                         ui.heading("🚀 RustyBox");
                         ui.label(RichText::new(tr(lang, "Complete Remote Toolbox & Terminal Suite in Pure Rust", "Bộ công cụ Terminal & Quản trị từ xa toàn diện viết bằng Rust")).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "Version v1.45", "Phiên bản v1.45")).color(Color32::from_rgb(147, 197, 253)).strong());
+                        ui.label(RichText::new(tr(lang, "Version v1.46", "Phiên bản v1.46")).color(Color32::from_rgb(147, 197, 253)).strong());
                         ui.add_space(8.0);
                         ui.label(tr(lang, "High-performance, zero-install, lightweight remote terminal toolbox.", "Gọn nhẹ, hiệu năng cao, không cần cài đặt."));
                         ui.label(tr(lang, "Runs natively on Windows, macOS, and Linux.", "Chạy trực tiếp trên Windows, macOS và Linux."));

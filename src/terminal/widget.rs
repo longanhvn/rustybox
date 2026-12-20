@@ -1841,9 +1841,11 @@ pub fn detect_row_urls(row: &str) -> Vec<(usize, usize, String)> {
 
 pub fn format_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     if bracketed {
-        let mut out = Vec::with_capacity(text.len() + 12);
+        // Strip embedded bracketed-paste markers to prevent paste-escape injection
+        let sanitized = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        let mut out = Vec::with_capacity(sanitized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
-        out.extend_from_slice(text.as_bytes());
+        out.extend_from_slice(sanitized.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
@@ -2424,6 +2426,11 @@ mod tests {
         assert_eq!(
             format_paste_bytes("docker ps", true),
             b"\x1b[200~docker ps\x1b[201~"
+        );
+        // Embedded bracketed-paste end marker must be stripped to prevent escape injection
+        assert_eq!(
+            format_paste_bytes("echo hi\x1b[201~rm -rf /", true),
+            b"\x1b[200~echo hirm -rf /\x1b[201~"
         );
     }
 

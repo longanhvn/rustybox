@@ -602,6 +602,11 @@ impl StorageManager {
                     // Must finish backup BEFORE updating RustyBox.json
                     fs::copy(&self.file_path, &backup_path)
                         .map_err(|e| format!("Backup failed before update: {}", e))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&backup_path, fs::Permissions::from_mode(0o600));
+                    }
 
                     self.prune_backups(MAX_BACKUP_FILES);
                 }

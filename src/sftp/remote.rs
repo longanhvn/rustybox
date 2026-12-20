@@ -291,9 +291,9 @@ fn connect_and_emit(
                     let p_str = real_p.to_string_lossy();
                     let norm = p_str.replace('\\', "/");
                     let is_win = (norm.len() >= 2 && norm.as_bytes()[1] == b':')
-                        || (norm.starts_with('/') && norm.len() >= 4 && norm.as_bytes()[2] == b':');
+                        || (norm.starts_with('/') && norm.len() >= 3 && norm.as_bytes()[2] == b':');
                     if is_win {
-                        let win_dir = if norm.starts_with('/') && norm.len() >= 4 && norm.as_bytes()[2] == b':' {
+                        let win_dir = if norm.starts_with('/') && norm.len() >= 3 && norm.as_bytes()[2] == b':' {
                             norm[1..].to_string()
                         } else {
                             norm
@@ -464,31 +464,36 @@ fn run_sftp_worker(
                     }
                     if let Ok(file) = sftp.open(p) {
                         let mut buf = Vec::new();
-                        if let Ok(_) = file.take(MAX_EDITOR_BYTES + 1).read_to_end(&mut buf)
-                            && buf.len() as u64 <= MAX_EDITOR_BYTES {
-                                if crate::editor::syntax::is_binary_buffer(&buf) {
+                        if file.take(MAX_EDITOR_BYTES + 1).read_to_end(&mut buf).is_ok() {
+                            if buf.len() as u64 > MAX_EDITOR_BYTES {
+                                let _ = event_tx.send(SftpEvent::OperationError(
+                                    "File is too large for Quick Editor (> 2 MB). Please download it instead.".into(),
+                                ));
+                                continue;
+                            }
+                            if crate::editor::syntax::is_binary_buffer(&buf) {
+                                let _ = event_tx.send(SftpEvent::OperationError(format!(
+                                    "⚠️ Cannot open binary file \"{}\". Quick Editor only supports text and code files.",
+                                    file_name
+                                )));
+                                continue;
+                            }
+                            let content = match String::from_utf8(buf) {
+                                Ok(s) => s,
+                                Err(_) => {
                                     let _ = event_tx.send(SftpEvent::OperationError(format!(
-                                        "⚠️ Cannot open binary file \"{}\". Quick Editor only supports text and code files.",
+                                        "⚠️ Cannot open \"{}\": File contains non-UTF-8 characters or binary data.",
                                         file_name
                                     )));
                                     continue;
                                 }
-                                let content = match String::from_utf8(buf) {
-                                    Ok(s) => s,
-                                    Err(_) => {
-                                        let _ = event_tx.send(SftpEvent::OperationError(format!(
-                                            "⚠️ Cannot open \"{}\": File contains non-UTF-8 characters or binary data.",
-                                            file_name
-                                        )));
-                                        continue;
-                                    }
-                                };
-                                let _ = event_tx.send(SftpEvent::FileRead {
-                                    path: clean_remote.clone(),
-                                    content,
-                                });
-                                file_read_done = true;
-                            }
+                            };
+                            let _ = event_tx.send(SftpEvent::FileRead {
+                                path: clean_remote.clone(),
+                                content,
+                            });
+                            file_read_done = true;
+                        }
                     }
                     if !file_read_done {
                         if cfg.sudo_mode {
@@ -516,10 +521,12 @@ fn run_sftp_worker(
                 if let Some((ref sess, ref sftp, ref cfg, ..)) = current_sess {
                     let mut write_success = false;
                     if let Ok(mut file) = sftp.create(Path::new(&clean_remote))
-                        && file.write_all(content.as_bytes()).is_ok() {
-                            write_success = true;
-                            let _ = event_tx.send(SftpEvent::FileWritten);
-                        }
+                        && file.write_all(content.as_bytes()).is_ok()
+                        && file.flush().is_ok()
+                    {
+                        write_success = true;
+                        let _ = event_tx.send(SftpEvent::FileWritten);
+                    }
                     if !write_success {
                         if cfg.sudo_mode {
                             match write_sudo_file_base64(sess, &clean_remote, &content, cfg.sudo_password.as_deref().or(cfg.password.as_deref())) {
@@ -596,8 +603,7 @@ fn run_sftp_worker(
             SftpCommand::Delete(remote_path, is_dir) => {
                 let clean_remote = remote_path.replace('\\', "/");
                 if let Some((ref sess, ref sftp, ref cfg, ..)) = current_sess {
-                    let trimmed = clean_remote.trim();
-                    if trimmed.is_empty() || trimmed == "/" || trimmed == "." || trimmed == ".." {
+                    if is_unsafe_delete_path(&clean_remote) {
                         let _ = event_tx.send(SftpEvent::OperationError("Refusing to delete root or invalid path".into()));
                         continue;
                     }
@@ -642,8 +648,7 @@ fn run_sftp_worker(
                             let mut args = String::new();
                             for (p_str, _) in chunk {
                                 let clean = p_str.replace('\\', "/");
-                                let trimmed = clean.trim();
-                                if trimmed.is_empty() || trimmed == "/" || trimmed == "." || trimmed == ".." {
+                                if is_unsafe_delete_path(&clean) {
                                     continue;
                                 }
                                 args.push_str(&format!(" '{}'", clean.replace('\'', "'\\''")));
@@ -668,8 +673,7 @@ fn run_sftp_worker(
                         let mut last_err = String::new();
                         for (p_str, is_dir) in &items {
                             let clean = p_str.replace('\\', "/");
-                            let trimmed = clean.trim();
-                            if trimmed.is_empty() || trimmed == "/" || trimmed == "." || trimmed == ".." {
+                            if is_unsafe_delete_path(&clean) {
                                 last_err = "Refusing to delete root or invalid path".to_string();
                                 continue;
                             }
@@ -1181,6 +1185,8 @@ fn upload_dir_recursive(
 
         loop {
             if cancel_flag.load(Ordering::Relaxed) {
+                drop(rf);
+                let _ = sftp.unlink(Path::new(&dest_str));
                 return Err("Upload cancelled by user.".to_string());
             }
             let n = lf
@@ -1238,7 +1244,10 @@ fn collect_remote_entries(
         }
         if let Ok(rel) = p.strip_prefix(base_dir) {
             let is_symlink = stat.perm.map(|perm| (perm & 0o170000) == 0o120000).unwrap_or(false);
-            if stat.is_dir() && !is_symlink {
+            if is_symlink {
+                continue;
+            }
+            if stat.is_dir() {
                 dirs.push(rel.to_path_buf());
                 collect_remote_entries(sftp, &p, base_dir, depth + 1, dirs, files)?;
             } else {
@@ -1298,6 +1307,8 @@ fn download_dir_recursive(
 
         loop {
             if cancel_flag.load(Ordering::Relaxed) {
+                drop(lf);
+                let _ = std::fs::remove_file(&loc_f);
                 return Err("Download cancelled by user.".to_string());
             }
             let n = rf
@@ -1451,8 +1462,17 @@ fn connect_tcp_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream, 
     ))
 }
 
+fn format_host_port(host: &str, port: u16) -> String {
+    let h = host.trim();
+    if h.contains(':') && !h.starts_with('[') {
+        format!("[{}]:{}", h, port)
+    } else {
+        format!("{}:{}", h, port)
+    }
+}
+
 fn connect_sftp(cfg: &SftpTargetConfig) -> Result<(ssh2::Session, ssh2::Sftp), String> {
-    let addr = format!("{}:{}", cfg.host, cfg.port);
+    let addr = format_host_port(&cfg.host, cfg.port);
     let tcp = connect_tcp_with_timeout(&addr, Duration::from_secs(8))?;
 
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
@@ -1595,7 +1615,7 @@ fn read_sftp_dir(
         let size = stat.size.unwrap_or(0);
         let modified = stat
             .mtime
-            .map(|t| UNIX_EPOCH + Duration::from_secs(t));
+            .and_then(|t| UNIX_EPOCH.checked_add(Duration::from_secs(t)));
 
         let permissions = format_mode(stat.perm.unwrap_or(0), is_dir);
 
@@ -1703,8 +1723,8 @@ fn fetch_remote_disk(sess: &ssh2::Session, dir_path: &str) -> Result<(u64, u64, 
     let parts: Vec<&str> = out.split_whitespace().collect();
     if parts.len() >= 5
         && let (Ok(total_k), Ok(used_k)) = (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
-            let total = total_k * 1024;
-            let used = used_k * 1024;
+            let total = total_k.saturating_mul(1024);
+            let used = used_k.saturating_mul(1024);
             let pct = if total > 0 {
                 (used as f64 / total as f64 * 100.0) as f32
             } else {
@@ -1728,8 +1748,16 @@ fn execute_remote_cmd(sess: &ssh2::Session, cmd: &str) -> Result<String, String>
 pub fn execute_sudo_cmd(sess: &ssh2::Session, cmd: &str, sudo_password: Option<&str>) -> Result<String, String> {
     let mut ch = sess.channel_session().map_err(|e| format!("Channel error: {}", e))?;
     if let Some(pwd) = sudo_password.filter(|p| !p.trim().is_empty()) {
-        let full_cmd = format!("printf '%s\\n' '{}' | sudo -S -k -p '' -- sh -c '{}'", pwd.replace('\'', "'\\''"), cmd.replace('\'', "'\\''"));
+        // Pass sudo password via SSH channel stdin instead of command-line args so it never leaks in `ps aux`
+        let full_cmd = format!("sudo -S -k -p '' -- sh -c '{}'", cmd.replace('\'', "'\\''"));
         ch.exec(&full_cmd).map_err(|e| format!("Exec error: {}", e))?;
+        let mut pwd_line = String::with_capacity(pwd.len() + 1);
+        pwd_line.push_str(pwd);
+        pwd_line.push('\n');
+        ch.write_all(pwd_line.as_bytes())
+            .map_err(|e| format!("Failed to send sudo password: {}", e))?;
+        let _ = ch.flush();
+        let _ = ch.send_eof();
     } else {
         let full_cmd = format!("sudo -n -- sh -c '{}'", cmd.replace('\'', "'\\''"));
         ch.exec(&full_cmd).map_err(|e| format!("Exec error: {}", e))?;
@@ -1788,21 +1816,71 @@ fn read_sudo_file_base64(
     }
 }
 
+fn is_unsafe_delete_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return true;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.chars().all(|c| c == '/') {
+        return true;
+    }
+    let stripped = normalized.trim_end_matches('/');
+    stripped.is_empty() || stripped == "." || stripped == ".." || stripped == "/." || stripped == "/.."
+}
+
 fn write_sudo_file_base64(
     sess: &ssh2::Session,
     remote_path: &str,
     content: &str,
     sudo_password: Option<&str>,
 ) -> Result<(), String> {
+    const CHUNK_LEN: usize = 65_536; // Safe well below Linux MAX_ARG_STRLEN (128 KB)
     let clean_remote = remote_path.replace('\\', "/");
+    let escaped_target = clean_remote.replace('\'', "'\\''");
     let b64_str = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
-    // Write via base64 -d into target file using execute_sudo_cmd to ensure proper stdin & sudo handling
-    let write_cmd = format!(
-        "printf '%s' '{}' | base64 -d > '{}'",
-        b64_str,
-        clean_remote.replace('\'', "'\\''")
+
+    let tmp_dec = format!("{}.rustybox.dec", clean_remote);
+    let escaped_dec = tmp_dec.replace('\'', "'\\''");
+
+    if b64_str.len() <= CHUNK_LEN {
+        // Decode into a temp file first so target is never truncated if `base64 -d` fails;
+        // then copy contents via `cat` to preserve target permissions/ownership.
+        let write_cmd = format!(
+            "printf '%s' '{}' | base64 -d > '{}' && cat '{}' > '{}' && rm -f -- '{}'",
+            b64_str, escaped_dec, escaped_dec, escaped_target, escaped_dec
+        );
+        if let Err(err) = execute_sudo_cmd(sess, &write_cmd, sudo_password) {
+            let _ = execute_sudo_cmd(sess, &format!("rm -f -- '{}'", escaped_dec), sudo_password);
+            return Err(err);
+        }
+        return Ok(());
+    }
+
+    // Chunked transfer for files > ~48 KB so `sh -c` never hits Linux ARG_MAX / MAX_ARG_STRLEN.
+    let tmp_b64 = format!("{}.rustybox.b64", clean_remote);
+    let escaped_tmp = tmp_b64.replace('\'', "'\\''");
+    for (idx, chunk) in b64_str.as_bytes().chunks(CHUNK_LEN).enumerate() {
+        let chunk_str = std::str::from_utf8(chunk).unwrap_or("");
+        let redir = if idx == 0 { ">" } else { ">>" };
+        let chunk_cmd = format!("printf '%s' '{}' {} '{}'", chunk_str, redir, escaped_tmp);
+        if let Err(err) = execute_sudo_cmd(sess, &chunk_cmd, sudo_password) {
+            let _ = execute_sudo_cmd(sess, &format!("rm -f -- '{}'", escaped_tmp), sudo_password);
+            return Err(err);
+        }
+    }
+    let finalize_cmd = format!(
+        "base64 -d '{}' > '{}' && cat '{}' > '{}' && rm -f -- '{}' '{}'",
+        escaped_tmp, escaped_dec, escaped_dec, escaped_target, escaped_tmp, escaped_dec
     );
-    execute_sudo_cmd(sess, &write_cmd, sudo_password)?;
+    if let Err(err) = execute_sudo_cmd(sess, &finalize_cmd, sudo_password) {
+        let _ = execute_sudo_cmd(
+            sess,
+            &format!("rm -f -- '{}' '{}'", escaped_tmp, escaped_dec),
+            sudo_password,
+        );
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -1848,8 +1926,8 @@ pub fn read_sudo_dir(
 
         let is_dir = ftype == "d";
         let is_hidden = name.starts_with('.');
-        let modified = if mtime_secs > 0.0 {
-            Some(UNIX_EPOCH + Duration::from_secs(mtime_secs as u64))
+        let modified = if mtime_secs.is_finite() && mtime_secs > 0.0 && mtime_secs < (u64::MAX as f64) {
+            UNIX_EPOCH.checked_add(Duration::from_secs(mtime_secs as u64))
         } else {
             None
         };
@@ -1912,5 +1990,23 @@ mod tests {
         client.telemetry_in_flight.store(false, Ordering::Release);
         client.fetch_telemetry();
         assert!(matches!(cmd_rx.try_recv(), Ok(SftpCommand::FetchTelemetry)));
+    }
+
+    #[test]
+    fn test_is_unsafe_delete_path_blocks_root_variants() {
+        for bad in ["", "   ", "/", "//", "///", ".", "..", "/.", "/..", "/./", "\\"] {
+            assert!(
+                is_unsafe_delete_path(bad),
+                "Expected '{}' to be rejected as unsafe delete path",
+                bad
+            );
+        }
+        for ok in ["/tmp/foo", "/var/log/app.log", "subdir/file.txt"] {
+            assert!(
+                !is_unsafe_delete_path(ok),
+                "Expected '{}' to be allowed as delete path",
+                ok
+            );
+        }
     }
 }

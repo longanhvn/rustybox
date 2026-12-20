@@ -212,6 +212,15 @@ impl TunnelManager {
             }
         }
 
+        // Tokio fallback is only valid for LocalForward
+        if tunnel.mode != TunnelMode::LocalForward {
+            state.store(false, Ordering::Relaxed);
+            if self.status_messages[idx].is_empty() || self.status_messages[idx] == "Stopped" {
+                self.status_messages[idx] = "SSH gateway required for this tunnel mode".to_string();
+            }
+            return;
+        }
+
         // Tokio fallback for LocalForward
         let local_port = tunnel.local_port;
         let remote_target = format!("{}:{}", tunnel.remote_host, tunnel.remote_port);

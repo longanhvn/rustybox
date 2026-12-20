@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.46] - 2026-12-20
+
+### Continuous Deep QC/QA Hardening: Security, SFTP/Sudo Safety, IPv6, Async DNS & Process Lifecycle
+- **Security Hardening (`src/sftp/remote.rs`, `src/sftp/mod.rs`, `src/terminal/widget.rs`, `src/terminal/pty_session.rs`, `src/session/storage.rs`):**
+  - Passed Sudo passwords in `execute_sudo_cmd()` via SSH channel `stdin` (`ch.write_all` + `ch.send_eof()`) instead of command-line arguments (`printf ... | sudo -S`), preventing password exposure in remote `ps aux` / `/proc/<pid>/cmdline`.
+  - Replaced `cmd /C start "" <path>` on Windows with direct `explorer.exe <path>` in `launch_external_file()`, eliminating shell metacharacter (`&`, `|`, `^`, `%`) injection and broken filename handling.
+  - Sanitized embedded bracketed-paste markers (`\x1b[200~`, `\x1b[201~`) in `format_paste_bytes()` (shared by both `widget.rs` and `pty_session.rs`) to prevent bracketed-paste escape injection attacks.
+  - Tightened `is_unsafe_delete_path()` in SFTP `Delete`/`DeleteMany` to block root variants (`//`, `///`, `/.`, `/..`, `/./`, `\`).
+  - Applied `0o600` file permissions to rotated `RustyBox.json.<timestamp>` backup files on Unix.
+- **SFTP & Sudo Mode Reliability (`src/sftp/remote.rs`, `src/sftp/mod.rs`):**
+  - Upgraded `write_sudo_file_base64()` with 64 KB chunked transfers (avoiding Linux `MAX_ARG_STRLEN` 128 KB failures on files > ~95 KB) and two-stage decoding via `.rustybox.dec` before `cat` into target (preserving owner/permissions and preventing 0-byte truncation on decode error, with automatic temp-file cleanup).
+  - Replaced `UNIX_EPOCH + Duration::from_secs(...)` with `UNIX_EPOCH.checked_add(...)` (plus `is_finite()` check) in `list_remote_dir` and `read_sudo_dir`, and switched `fetch_remote_disk()` multiplication to `saturating_mul(1024)`.
+  - Fixed `ReadFile` to report the `> 2 MB` size limit error explicitly instead of falling through to permission/sudo errors, and added `file.flush()` in `WriteFile` before emitting `FileWritten`.
+  - Fixed recursive SFTP transfers: skipped symlinks in `collect_remote_entries` and closed/removed partially transferred files immediately when cancelled in `upload_dir_recursive` and `download_dir_recursive`.
+  - Fixed Windows OpenSSH `/C:` root path detection (`norm.len() >= 3`) and switched local SFTP deletion to `fs::symlink_metadata` so symlinks to directories are unlinked safely via `remove_file`.
+  - Bounded `resolve_conflict_rename()` loop to 10,000 iterations with UUID suffix fallback.
+- **Network Tools, IPv6 & SSH Tunnels (`src/network_tools/mod.rs`, `src/app.rs`, `src/tunneling/mod.rs`):**
+  - Moved DNS Lookup (`lookup_dns`) off the UI thread onto the Tokio runtime (`tokio::net::lookup_host` with 5s timeout, IP deduplication, and loading spinner).
+  - Added `format_host_port()` across SFTP and Network Tools (Port Scanner, TCP Ping) to properly bracket raw IPv6 addresses (`[::1]:port`).
+  - Percent-encoded filenames (`#`, `?`, `%`, spaces, Unicode) in built-in HTTP File Server directory `href` links.
+  - Restricted Tokio direct TCP fallback in `TunnelManager::start_tunnel()` strictly to `TunnelMode::LocalForward`, stopping and reporting an explicit message for `RemoteForward` / `DynamicSocks5` when SSH gateway is unavailable.
+- **Terminal Lifecycle, Cross-Platform & Layout Safety (`src/terminal/pty_session.rs`, `src/app.rs`):**
+  - Updated `PtySession::kill()` to call both `c.kill()` and `c.wait()` in a background thread to eliminate zombie processes on Linux/macOS without blocking the UI.
+  - Validated `working_dir` with `Path::new(wd).is_dir()` before `cmd.cwd(wd)`, falling back cleanly to `HOME`/`USERPROFILE` if a saved folder was deleted.
+  - Fixed macOS "Open Logs" button to invoke `open` instead of Linux-only `xdg-open`.
+  - Clamped `SplitMode::Vertical` and `SplitMode::Grid2x2` pane heights with `.max(20.0)` to avoid negative layout sizes on small windows.
+- **Tests & Versioning (`Cargo.toml`, `src/main.rs`, `src/app.rs`):**
+  - Bumped version to `v1.46` (`1.46.0`) and added unit tests for unsafe delete path variants, bracketed-paste sanitization, IPv6 `format_host_port`, and `percent_encode_path_segment` (106/106 tests PASS).
+
+---
+
 ## [v1.45] - 2026-12-20
 
 ### 10-Round QC/QA Deep Audit: Stability, SFTP/SSH Reliability, Memory & Safety Fixes

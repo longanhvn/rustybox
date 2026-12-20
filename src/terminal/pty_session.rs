@@ -198,7 +198,10 @@ impl PtySession {
             }
         };
 
-        if let Some(wd) = working_dir {
+        if let Some(wd) = working_dir
+            .map(str::trim)
+            .filter(|w| !w.is_empty() && std::path::Path::new(w).is_dir())
+        {
             cmd.cwd(wd);
         } else if let Ok(home) = std::env::var(if cfg!(target_os = "windows") { "USERPROFILE" } else { "HOME" }) {
             cmd.cwd(home);
@@ -631,15 +634,7 @@ impl PtySession {
             p.screen_mut().set_scrollback(0);
             p.screen().bracketed_paste()
         };
-        let bytes = if bracketed {
-            let mut out = Vec::with_capacity(text.len() + 12);
-            out.extend_from_slice(b"\x1b[200~");
-            out.extend_from_slice(text.as_bytes());
-            out.extend_from_slice(b"\x1b[201~");
-            out
-        } else {
-            text.as_bytes().to_vec()
-        };
+        let bytes = crate::terminal::widget::format_paste_bytes(text, bracketed);
         self.write_bytes(&bytes)?;
         Ok(bytes)
     }
@@ -674,28 +669,33 @@ impl PtySession {
 
     pub fn kill(&mut self) {
         self.running.store(false, Ordering::Relaxed);
-        if let Some(mut c) = self.child.lock().take() {
-            let _ = c.kill();
-        }
-        if let Some(pid) = self.child_pid.take() {
+        let child_opt = self.child.lock().take();
+        let pid_opt = self.child_pid.take();
+        if child_opt.is_some() || pid_opt.is_some() {
             std::thread::spawn(move || {
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = std::process::Command::new("kill")
-                        .args(["-9", &pid.to_string()])
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
+                if let Some(mut c) = child_opt {
+                    let _ = c.kill();
+                    let _ = c.wait();
                 }
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    let _ = std::process::Command::new("taskkill")
-                        .args(["/F", "/T", "/PID", &pid.to_string()])
-                        .creation_flags(0x08000000) // CREATE_NO_WINDOW: prevent console window flash on Windows
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
+                if let Some(pid) = pid_opt {
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let _ = std::process::Command::new("kill")
+                            .args(["-9", &pid.to_string()])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let _ = std::process::Command::new("taskkill")
+                            .args(["/F", "/T", "/PID", &pid.to_string()])
+                            .creation_flags(0x08000000) // CREATE_NO_WINDOW: prevent console window flash on Windows
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
                 }
             });
         }

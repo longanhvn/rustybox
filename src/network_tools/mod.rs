@@ -16,6 +16,27 @@ fn push_bounded_log(logs: &Arc<parking_lot::Mutex<Vec<String>>>, line: String) {
     guard.push(line);
 }
 
+fn format_host_port(host: &str, port: u16) -> String {
+    let h = host.trim();
+    if h.contains(':') && !h.starts_with('[') {
+        format!("[{}]:{}", h, port)
+    } else {
+        format!("{}:{}", h, port)
+    }
+}
+
+fn percent_encode_path_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -87,7 +108,8 @@ pub struct NetworkTools {
     pub wol_status: Option<String>,
     // DNS Lookup Tool
     pub dns_query: String,
-    pub dns_results: Vec<String>,
+    pub is_dns_loading: Arc<AtomicBool>,
+    pub dns_results: Arc<parking_lot::Mutex<Vec<String>>>,
     // Micro TFTP Server (RFC 1350)
     pub tftp_port: u16,
     pub tftp_root: PathBuf,
@@ -129,7 +151,8 @@ impl NetworkTools {
             wol_port: 9,
             wol_status: None,
             dns_query: "google.com".to_string(),
-            dns_results: Vec::new(),
+            is_dns_loading: Arc::new(AtomicBool::new(false)),
+            dns_results: Arc::new(parking_lot::Mutex::new(Vec::new())),
             tftp_port: 6969,
             tftp_root: initial_root.clone(),
             tftp_running: Arc::new(AtomicBool::new(false)),
@@ -183,7 +206,7 @@ impl NetworkTools {
                     break;
                 }
 
-                let target = format!("{}:{}", host, port);
+                let target = format_host_port(&host, port);
                 let start = Instant::now();
                 let is_open = matches!(
                     tokio::time::timeout(
@@ -347,7 +370,7 @@ impl NetworkTools {
 
         runtime.spawn(async move {
             let port = 80;
-            let target = format!("{}:{}", host, port);
+            let target = format_host_port(&host, port);
             logs.lock().push(format!("Starting TCP ping to {} on port {}...", host, port));
 
             for seq in 1..=10 {
@@ -450,10 +473,11 @@ impl NetworkTools {
                                                                 let name = entry.file_name().to_string_lossy().to_string();
                                                                 let is_dir = entry.path().is_dir();
                                                                 let slash = if is_dir { "/" } else { "" };
+                                                                let encoded_name = percent_encode_path_segment(&name);
                                                                 let href = if path.ends_with('/') {
-                                                                    format!("{}{}{}", path, name, slash)
+                                                                    format!("{}{}{}", path, encoded_name, slash)
                                                                 } else {
-                                                                    format!("{}/{}{}", path, name, slash)
+                                                                    format!("{}/{}{}", path, encoded_name, slash)
                                                                 };
                                                                 let icon = if is_dir { "📁" } else { "📄" };
                                                                 html.push_str(&format!(
@@ -593,27 +617,51 @@ impl NetworkTools {
         }
     }
 
-    pub fn lookup_dns(&mut self) {
-        self.dns_results.clear();
-        let query = self.dns_query.trim().to_string();
-        if query.is_empty() { return; }
-
-        match std::net::ToSocketAddrs::to_socket_addrs(&(query.as_str(), 80)) {
-            Ok(addrs) => {
-                let mut results = Vec::new();
-                for addr in addrs {
-                    results.push(format!("Resolved IP: {}", addr.ip()));
-                }
-                if results.is_empty() {
-                    self.dns_results.push(format!("No IP addresses found for {}", query));
-                } else {
-                    self.dns_results = results;
-                }
-            }
-            Err(e) => {
-                self.dns_results.push(format!("DNS lookup error: {}", e));
-            }
+    pub fn lookup_dns(&self, runtime: &tokio::runtime::Handle) {
+        if self.is_dns_loading.load(Ordering::Relaxed) {
+            return;
         }
+        let query = self.dns_query.trim().to_string();
+        if query.is_empty() {
+            self.dns_results.lock().clear();
+            return;
+        }
+
+        self.is_dns_loading.store(true, Ordering::Relaxed);
+        self.dns_results.lock().clear();
+        let results_arc = Arc::clone(&self.dns_results);
+        let loading = Arc::clone(&self.is_dns_loading);
+
+        runtime.spawn(async move {
+            let mut list = Vec::new();
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::lookup_host((query.as_str(), 80)),
+            )
+            .await
+            {
+                Ok(Ok(addrs)) => {
+                    let mut seen = std::collections::HashSet::new();
+                    for addr in addrs {
+                        let ip = addr.ip();
+                        if seen.insert(ip) {
+                            list.push(format!("Resolved IP: {}", ip));
+                        }
+                    }
+                    if list.is_empty() {
+                        list.push(format!("No IP addresses found for {}", query));
+                    }
+                }
+                Ok(Err(e)) => {
+                    list.push(format!("DNS lookup error: {}", e));
+                }
+                Err(_) => {
+                    list.push(format!("DNS lookup timed out for {}", query));
+                }
+            }
+            *results_arc.lock() = list;
+            loading.store(false, Ordering::Relaxed);
+        });
     }
 
     pub fn start_tftp_server(&self, runtime: &tokio::runtime::Handle) {
@@ -742,6 +790,17 @@ mod tests {
                 .as_deref()
                 .unwrap_or("")
                 .contains("Invalid hex")
+        );
+    }
+
+    #[test]
+    fn test_format_host_port_and_percent_encode() {
+        assert_eq!(super::format_host_port("127.0.0.1", 22), "127.0.0.1:22");
+        assert_eq!(super::format_host_port("::1", 8080), "[::1]:8080");
+        assert_eq!(super::format_host_port("[::1]", 8080), "[::1]:8080");
+        assert_eq!(
+            super::percent_encode_path_segment("report #1 (100%)?.pdf"),
+            "report%20%231%20%28100%25%29%3F.pdf"
         );
     }
 }
