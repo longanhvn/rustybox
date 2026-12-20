@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.47] - 2026-12-20
+
+### Daily Date-Based Config Backup Rotation (`yyyy-mm-dd`)
+- **Daily Backup Format & Two-Condition Retention (`src/session/storage.rs`):**
+  - Switched configuration backup filenames from Unix timestamps (`data/RustyBox.json.<unixtime>`) to local calendar dates (`data/RustyBox.json.yyyy-mm-dd`, e.g., `RustyBox.json.2026-12-20`).
+  - Replaced `save_config_with_options()` backup copy with an atomic daily overwrite (`RustyBox.json.bak.part` -> rename to `RustyBox.json.yyyy-mm-dd`), ensuring multiple updates in the same day keep only the latest snapshot for that day without pushing out previous days' backups.
+  - Upgraded `prune_backups()` to retain at most 1 backup per local calendar day across the **5 most recent days** (`MAX_BACKUP_FILES = 5`), automatically removing older days.
+  - Maintained backward compatibility in `list_backups()` and `load_config()` auto-recovery for legacy `RustyBox.json.<unixtime>` files (prioritizing `yyyy-mm-dd` when both exist for the same day and pruning superseded/old legacy files automatically).
+- **Tests & Versioning (`Cargo.toml`, `src/main.rs`, `src/app.rs`, `src/session/storage.rs`):**
+  - Bumped version to `v1.47` (`1.47.0`).
+  - Updated backup unit tests and added `test_prune_backups_keeps_latest_per_day_for_5_most_recent_days` covering same-day overwrites, 5-day retention, and legacy Unix-timestamp cleanup (107/107 tests PASS).
+
+---
+
 ## [v1.46] - 2026-12-20
 
 ### Continuous Deep QC/QA Hardening: Security, SFTP/Sudo Safety, IPv6, Async DNS & Process Lifecycle

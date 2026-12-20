@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_BACKUP_FILES: usize = 5;
 
@@ -246,7 +245,7 @@ impl Default for RustyBoxConfig {
 
 #[derive(Clone, Debug)]
 pub struct BackupFileInfo {
-    pub unix_ts: u64,
+    pub date: String,
     pub path: PathBuf,
 }
 
@@ -480,31 +479,61 @@ impl StorageManager {
         None
     }
 
-    /// Lists all `data/RustyBox.json.<unixtime>` backup files sorted newest-first.
+    /// Parses a backup filename into `(local_date_yyyy_mm_dd, is_date_format, legacy_unix_ts)`.
+    /// Supports primary `RustyBox.json.YYYY-MM-DD` and legacy `RustyBox.json.<unixtime>` files.
+    fn parse_backup_filename(file_name: &str) -> Option<(String, bool, u64)> {
+        use chrono::{Local, NaiveDate, TimeZone, Utc};
+        let suffix = file_name.strip_prefix("RustyBox.json.")?;
+        if suffix.len() == 10 && NaiveDate::parse_from_str(suffix, "%Y-%m-%d").is_ok() {
+            return Some((suffix.to_string(), true, u64::MAX));
+        }
+        if !suffix.is_empty()
+            && suffix.chars().all(|c| c.is_ascii_digit())
+            && let Ok(unix_ts) = suffix.parse::<u64>()
+        {
+            let secs = i64::try_from(unix_ts).unwrap_or(i64::MAX);
+            let date_str = if let Some(dt_utc) = Utc.timestamp_opt(secs, 0).single() {
+                dt_utc.with_timezone(&Local).format("%Y-%m-%d").to_string()
+            } else {
+                format!("0000-00-{:02}", unix_ts % 100)
+            };
+            return Some((date_str, false, unix_ts));
+        }
+        None
+    }
+
+    /// Lists all `data/RustyBox.json.YYYY-MM-DD` (and legacy `<unixtime>`) backup files sorted newest-first.
     pub fn list_backups(&self) -> Vec<BackupFileInfo> {
-        let mut backups = Vec::new();
+        let mut raw = Vec::new();
         if let Ok(entries) = fs::read_dir(&self.data_dir) {
             for entry in entries.flatten() {
                 let file_name = entry.file_name().to_string_lossy().to_string();
-                if let Some(suffix) = file_name.strip_prefix("RustyBox.json.")
-                    && !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
-                        && let Ok(unix_ts) = suffix.parse::<u64>() {
-                            backups.push(BackupFileInfo {
-                                unix_ts,
-                                path: entry.path(),
-                            });
-                        }
+                if let Some((date, is_date_fmt, legacy_ts)) = Self::parse_backup_filename(&file_name) {
+                    raw.push((date, is_date_fmt, legacy_ts, entry.path()));
+                }
             }
         }
-        backups.sort_by_key(|b| std::cmp::Reverse(b.unix_ts));
-        backups
+        raw.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+        });
+        raw.into_iter()
+            .map(|(date, _, _, path)| BackupFileInfo { date, path })
+            .collect()
     }
 
-    /// Retains at most `max_keep` newest `data/RustyBox.json.<unixtime>` files and removes older ones.
+    /// Retains at most `max_keep` backup files:
+    /// 1. Per-day: keep only 1 newest backup per local calendar day (`YYYY-MM-DD`, preferring the new date format).
+    /// 2. Across days: keep at most `max_keep` most recent days.
     pub fn prune_backups(&self, max_keep: usize) {
         let backups = self.list_backups();
-        for old in backups.into_iter().skip(max_keep) {
-            let _ = fs::remove_file(old.path);
+        let mut kept_days = std::collections::HashSet::new();
+        for bak in backups {
+            let should_keep = kept_days.len() < max_keep && kept_days.insert(bak.date);
+            if !should_keep {
+                let _ = fs::remove_file(bak.path);
+            }
         }
     }
 
@@ -542,7 +571,7 @@ impl StorageManager {
 
     /// Startup check:
     /// 1. If `data/RustyBox.json` exists and is valid -> load and use it.
-    /// 2. If `data/RustyBox.json` exists but is corrupted/malformed -> auto-recover from newest valid `data/RustyBox.json.<unixtime>` backup.
+    /// 2. If `data/RustyBox.json` exists but is corrupted/malformed -> auto-recover from newest valid `data/RustyBox.json.YYYY-MM-DD` (or legacy `<unixtime>`) backup.
     /// 3. If `data/RustyBox.json` does not exist -> treat as brand-new configuration and create `data/RustyBox.json`.
     pub fn load_config(&self) -> RustyBoxConfig {
         if self.file_path.exists() {
@@ -572,8 +601,8 @@ impl StorageManager {
 
     /// Saves updated configuration to `data/RustyBox.json`.
     /// When `create_backup` is true and a valid `data/RustyBox.json` already exists with different content:
-    /// 1. Backs up current `data/RustyBox.json` -> `data/RustyBox.json.<unixtime>` BEFORE updating.
-    /// 2. Rotates backups to keep at most `MAX_BACKUP_FILES` (5) newest files.
+    /// 1. Backs up current `data/RustyBox.json` -> `data/RustyBox.json.YYYY-MM-DD` BEFORE updating.
+    /// 2. Rotates backups to keep at most 1 backup per local calendar day for at most `MAX_BACKUP_FILES` (5) most recent days.
     /// 3. Atomically writes and replaces `data/RustyBox.json`.
     pub fn save_config_with_options(&self, config: &RustyBoxConfig, create_backup: bool) -> Result<(), String> {
         fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
@@ -587,21 +616,18 @@ impl StorageManager {
                 }
 
                 if create_backup && Self::parse_config_str(&old_content).is_some() {
-                    let now_ts = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    let max_existing = self.list_backups().first().map(|b| b.unix_ts).unwrap_or(0);
-                    let ts = if now_ts <= max_existing {
-                        max_existing + 1
-                    } else {
-                        now_ts
-                    };
-                    let backup_path = self.data_dir.join(format!("RustyBox.json.{}", ts));
+                    let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    let backup_path = self.data_dir.join(format!("RustyBox.json.{}", date_str));
+                    let backup_part = self.data_dir.join("RustyBox.json.bak.part");
 
-                    // Must finish backup BEFORE updating RustyBox.json
-                    fs::copy(&self.file_path, &backup_path)
-                        .map_err(|e| format!("Backup failed before update: {}", e))?;
+                    // Must finish backup BEFORE updating RustyBox.json (atomic replace to avoid truncating existing daily backup)
+                    let copy_res = fs::copy(&self.file_path, &backup_part)
+                        .and_then(|_| fs::rename(&backup_part, &backup_path));
+                    if copy_res.is_err() {
+                        let _ = fs::remove_file(&backup_part);
+                        fs::copy(&self.file_path, &backup_path)
+                            .map_err(|e| format!("Backup failed before update: {}", e))?;
+                    }
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
@@ -659,8 +685,9 @@ mod tests {
         assert_eq!(cfg.sessions.len(), 3);
         assert_eq!(storage.list_backups().len(), 0);
 
-        // 2. Add 7 new accounts sequentially -> each save backs up old RustyBox.json to RustyBox.json.<unixtime>
-        //    and prunes so strictly at most 5 newest backups remain!
+        // 2. Add 7 new accounts sequentially on the same day -> each save backs up old RustyBox.json
+        //    to `RustyBox.json.YYYY-MM-DD`, overwriting today's backup with the latest snapshot.
+        let start_date = chrono::Local::now().format("%Y-%m-%d").to_string();
         for i in 1..=7 {
             cfg.sessions.push(Session::new_ssh(
                 &format!("Added Account #{}", i),
@@ -672,19 +699,27 @@ mod tests {
             storage.save_config(&cfg).expect("save_config must succeed");
 
             let backups = storage.list_backups();
-            let expected_count = i.min(MAX_BACKUP_FILES);
-            assert_eq!(backups.len(), expected_count);
+            assert!(!backups.is_empty() && backups.len() <= MAX_BACKUP_FILES);
         }
+        let end_date = chrono::Local::now().format("%Y-%m-%d").to_string();
 
         // Verify current RustyBox.json has 3 + 7 = 10 accounts
         let reloaded = storage.load_config();
         assert_eq!(reloaded.sessions.len(), 10);
 
-        // Verify strictly 5 newest backups exist, and the newest backup holds the state right BEFORE the 7th addition (9 accounts)
+        // Verify only 1 backup remains for today (when test didn't cross local midnight),
+        // named `RustyBox.json.YYYY-MM-DD`, holding the state right BEFORE the 7th addition (9 accounts).
         let backups = storage.list_backups();
-        assert_eq!(backups.len(), 5);
+        if start_date == end_date {
+            assert_eq!(backups.len(), 1);
+            assert_eq!(backups[0].date, end_date);
+            assert_eq!(
+                backups[0].path.file_name().and_then(|n| n.to_str()),
+                Some(format!("RustyBox.json.{}", end_date).as_str())
+            );
+        }
         for w in backups.windows(2) {
-            assert!(w[0].unix_ts > w[1].unix_ts);
+            assert!(w[0].date > w[1].date);
         }
 
         let newest_bak_content = fs::read_to_string(&backups[0].path).unwrap();
@@ -694,15 +729,87 @@ mod tests {
         // 3. Simulate file corruption / malformed JSON on RustyBox.json
         fs::write(storage.file_path(), "{{{ CORRUPTED MALFORMED JSON !!!").unwrap();
 
-        // Reloading must auto-recover from newest valid RustyBox.json.<unixtime> backup (9 accounts)
-        // and must NOT overwrite the 5 valid backups with the corrupted text!
+        // Reloading must auto-recover from newest valid RustyBox.json.YYYY-MM-DD backup (9 accounts)
+        // and must NOT overwrite valid backups with the corrupted text!
+        let bak_count_before = backups.len();
         let recovered = storage.load_config();
         assert_eq!(recovered.sessions.len(), 9);
-        assert_eq!(storage.list_backups().len(), 5);
+        assert_eq!(storage.list_backups().len(), bak_count_before);
 
         // RustyBox.json on disk is repaired back to valid JSON
         let repaired_on_disk = fs::read_to_string(storage.file_path()).unwrap();
         assert!(StorageManager::parse_config_str(&repaired_on_disk).is_some());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_prune_backups_keeps_latest_per_day_for_5_most_recent_days() {
+        use chrono::{Local, TimeZone};
+
+        let base = std::env::temp_dir()
+            .join(format!("storage_daily_backup_test_{}", uuid::Uuid::new_v4()));
+        let data_dir = base.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let storage = StorageManager::with_data_dir(data_dir.clone());
+
+        // Create 7 daily YYYY-MM-DD backups (2026-12-14 through 2026-12-20)
+        for day in 14..=20 {
+            let name = format!("RustyBox.json.2026-12-{:02}", day);
+            fs::write(data_dir.join(name), format!("{{\"day\": {}}}", day)).unwrap();
+        }
+
+        // Also add legacy unix-timestamp backups on 2026-12-20 (should be superseded by YYYY-MM-DD)
+        // and on 2026-12-13 (older than 5 days, should be pruned).
+        let legacy_today = Local
+            .from_local_datetime(
+                &chrono::NaiveDate::from_ymd_opt(2026, 12, 20)
+                    .unwrap()
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap(),
+            )
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        fs::write(
+            data_dir.join(format!("RustyBox.json.{}", legacy_today)),
+            "{\"legacy\": \"today\"}",
+        )
+        .unwrap();
+
+        let legacy_old = Local
+            .from_local_datetime(
+                &chrono::NaiveDate::from_ymd_opt(2026, 12, 13)
+                    .unwrap()
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap(),
+            )
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        fs::write(
+            data_dir.join(format!("RustyBox.json.{}", legacy_old)),
+            "{\"legacy\": \"old\"}",
+        )
+        .unwrap();
+
+        storage.prune_backups(MAX_BACKUP_FILES);
+
+        let remaining = storage.list_backups();
+        let remaining_names: Vec<String> = remaining
+            .iter()
+            .map(|b| b.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            remaining_names,
+            vec![
+                "RustyBox.json.2026-12-20",
+                "RustyBox.json.2026-12-19",
+                "RustyBox.json.2026-12-18",
+                "RustyBox.json.2026-12-17",
+                "RustyBox.json.2026-12-16",
+            ]
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
