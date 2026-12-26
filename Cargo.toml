@@ -1,6 +1,6 @@
 [package]
 name = "rust-remote-toolbox"
-version = "1.47.0"
+version = "1.48.0"
 edition = "2024"
 
 [dependencies]
@@ -30,3 +30,6 @@ raw-window-handle = "0.6"
 [profile.release]
 strip = true
 lto = "thin"
+opt-level = 3
+codegen-units = 1
+panic = "abort"

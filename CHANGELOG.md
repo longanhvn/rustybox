@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.48] - 2026-12-26
+
+### Release Optimization, README Link Fix & Panic-Safety Cleanup
+- **Release Profile Optimization (`Cargo.toml`):**
+  - Added `opt-level = 3`, `codegen-units = 1`, and `panic = "abort"` alongside `strip = true` and `lto = "thin"` to reduce portable binary size and improve runtime optimization while keeping `std::panic::set_hook` active.
+- **Panic-Safety Cleanup (`src/terminal/pty_session.rs`):**
+  - Replaced `NonZeroU16::new(24).unwrap()` and `NonZeroU16::new(80).unwrap()` fallbacks with safe compile-time `const` values (`DEFAULT_ROWS`, `DEFAULT_COLS`).
+- **Terminal Render Hot-Path Optimization (`src/terminal/widget.rs`):**
+  - Eliminated per-character `String` heap allocations in `detect_row_urls()` using a fast-path check and zero-allocation ASCII slice comparison (`starts_with_ascii_bytes`), with bounds-checked `.get()` access.
+  - Eliminated per-row `lower_chars`, per-keyword `Vec<char>`, and per-number `String`/`Vec<&str>` IPv4 allocations in `compute_row_syntax_highlights_with_rules()` using a whitespace-row fast-path, direct `slice_eq_keyword()` matching, and zero-allocation `is_ipv4_chars()` parsing.
+- **Documentation & Versioning (`README.md`, `Cargo.toml`, `src/main.rs`, `src/app.rs`):**
+  - Updated all 5 platform download URLs in `README.md` from `v1.44` to `v1.48` (and updated Windows portable size estimate to `~15 MB`).
+  - Bumped version to `v1.48` (`1.48.0`).
+
+---
+
 ## [v1.47] - 2026-12-20
 
 ### Daily Date-Based Config Backup Rotation (`yyyy-mm-dd`)

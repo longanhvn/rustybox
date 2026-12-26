@@ -342,8 +342,16 @@ impl PtySession {
         let writer = Arc::new(parking_lot::Mutex::new(writer_raw));
         let writer_reply = Arc::clone(&writer);
 
-        let nz_rows = NonZeroU16::new(rows).unwrap_or(NonZeroU16::new(24).unwrap());
-        let nz_cols = NonZeroU16::new(cols).unwrap_or(NonZeroU16::new(80).unwrap());
+        const DEFAULT_ROWS: NonZeroU16 = match NonZeroU16::new(24) {
+            Some(v) => v,
+            None => NonZeroU16::MIN,
+        };
+        const DEFAULT_COLS: NonZeroU16 = match NonZeroU16::new(80) {
+            Some(v) => v,
+            None => NonZeroU16::MIN,
+        };
+        let nz_rows = NonZeroU16::new(rows).unwrap_or(DEFAULT_ROWS);
+        let nz_cols = NonZeroU16::new(cols).unwrap_or(DEFAULT_COLS);
         let parser = Arc::new(parking_lot::Mutex::new(vt100::Parser::new(
             nz_rows, nz_cols, 2000,
         )));

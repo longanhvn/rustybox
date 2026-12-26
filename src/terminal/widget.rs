@@ -1797,22 +1797,85 @@ pub fn encode_mouse_event(
     }
 }
 
+fn starts_with_ascii_bytes(chars: &[char], prefix: &[u8]) -> bool {
+    if chars.len() < prefix.len() {
+        return false;
+    }
+    chars.iter().zip(prefix.iter()).all(|(&c, &b)| c == b as char)
+}
+
+fn is_ipv4_chars(slice: &[char]) -> bool {
+    let mut octets = 0usize;
+    let mut val = 0u32;
+    let mut digits = 0usize;
+    for &ch in slice {
+        if ch == '.' {
+            if digits == 0 || val > 255 {
+                return false;
+            }
+            octets += 1;
+            val = 0;
+            digits = 0;
+        } else if ch.is_ascii_digit() {
+            val = val.saturating_mul(10).saturating_add((ch as u8 - b'0') as u32);
+            digits += 1;
+            if val > 255 {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    octets == 3 && digits > 0 && val <= 255
+}
+
+fn is_word_boundary_char(c: char) -> bool {
+    !c.is_ascii_alphanumeric() && c != '_'
+}
+
+fn slice_eq_keyword(chars: &[char], kw: &str, match_case: bool) -> bool {
+    let mut kw_iter = kw.chars();
+    let mut c_iter = chars.iter().copied();
+    loop {
+        match (kw_iter.next(), c_iter.next()) {
+            (Some(k), Some(c)) => {
+                if match_case {
+                    if c != k {
+                        return false;
+                    }
+                } else if !c.eq_ignore_ascii_case(&k) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Detects `http://` and `https://` URLs on a single terminal row, returning `(char_start, char_end, url)`.
 pub fn detect_row_urls(row: &str) -> Vec<(usize, usize, String)> {
+    if !row.contains("http://") && !row.contains("https://") {
+        return Vec::new();
+    }
     let chars: Vec<char> = row.chars().collect();
     let len = chars.len();
     let mut results = Vec::new();
     let mut i = 0;
 
     while i + 7 < len {
-        let rest: String = chars[i..].iter().collect();
-        let is_https = rest.starts_with("https://");
-        let is_http = !is_https && rest.starts_with("http://");
+        let Some(rest) = chars.get(i..) else {
+            break;
+        };
+        let is_https = starts_with_ascii_bytes(rest, b"https://");
+        let is_http = !is_https && starts_with_ascii_bytes(rest, b"http://");
         if is_https || is_http {
             let prefix_len = if is_https { 8 } else { 7 };
             let mut end = i + prefix_len;
             while end < len {
-                let ch = chars[end];
+                let Some(&ch) = chars.get(end) else {
+                    break;
+                };
                 if ch.is_whitespace()
                     || matches!(ch, '<' | '>' | '"' | '\'' | '`' | '\0')
                 {
@@ -1822,12 +1885,16 @@ pub fn detect_row_urls(row: &str) -> Vec<(usize, usize, String)> {
             }
             // Strip trailing punctuation that is typically not part of the URL
             while end > i + prefix_len
-                && matches!(chars[end - 1], '.' | ',' | ';' | ':' | ')' | ']' | '}')
+                && chars
+                    .get(end - 1)
+                    .is_some_and(|ch| matches!(ch, '.' | ',' | ';' | ':' | ')' | ']' | '}'))
             {
                 end -= 1;
             }
-            if end > i + prefix_len {
-                let url: String = chars[i..end].iter().collect();
+            if end > i + prefix_len
+                && let Some(url_chars) = chars.get(i..end)
+            {
+                let url: String = url_chars.iter().collect();
                 results.push((i, end, url));
                 i = end;
                 continue;
@@ -1867,60 +1934,52 @@ pub fn compute_row_syntax_highlights_with_rules(
     enabled: bool,
 ) -> Vec<Option<Color32>> {
     let mut colors = vec![None; max_cols];
-    if !enabled || max_cols == 0 {
+    if !enabled || max_cols == 0 || !row.bytes().any(|b| !b.is_ascii_whitespace()) {
         return colors;
     }
 
-    let chars: Vec<char> = row.chars().collect();
-    let len = chars.len().min(max_cols);
+    let chars: Vec<char> = row.chars().take(max_cols).collect();
+    let len = chars.len();
     if len == 0 {
         return colors;
     }
 
-    let lower_chars: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
-
     if let Some(rules) = custom_rules {
         for rule in rules {
-            if !rule.enabled || rule.keyword.trim().is_empty() {
+            if !rule.enabled {
                 continue;
             }
-            let color = Color32::from_rgb(rule.color_rgb[0], rule.color_rgb[1], rule.color_rgb[2]);
             let kw = rule.keyword.trim();
-            let kw_chars: Vec<char> = if rule.match_case {
-                kw.chars().collect()
-            } else {
-                kw.to_ascii_lowercase().chars().collect()
-            };
-            let kw_len = kw_chars.len();
+            let kw_len = kw.chars().count();
             if kw_len == 0 || kw_len > len {
                 continue;
             }
+            let color = Color32::from_rgb(rule.color_rgb[0], rule.color_rgb[1], rule.color_rgb[2]);
 
             let mut i = 0;
             while i + kw_len <= len {
-                let matches = if rule.match_case {
-                    chars[i..i + kw_len] == kw_chars[..]
-                } else {
-                    lower_chars[i..i + kw_len] == kw_chars[..]
+                let Some(slice) = chars.get(i..i + kw_len) else {
+                    break;
                 };
-
-                if matches {
+                if slice_eq_keyword(slice, kw, rule.match_case) {
                     let before_ok = if rule.whole_word {
-                        i == 0 || (!lower_chars[i - 1].is_ascii_alphanumeric() && lower_chars[i - 1] != '_')
+                        i == 0 || chars.get(i - 1).is_some_and(|&c| is_word_boundary_char(c))
                     } else {
                         true
                     };
                     let after_ok = if rule.whole_word {
-                        i + kw_len >= lower_chars.len()
-                            || (!lower_chars[i + kw_len].is_ascii_alphanumeric() && lower_chars[i + kw_len] != '_')
+                        i + kw_len >= len
+                            || chars.get(i + kw_len).is_some_and(|&c| is_word_boundary_char(c))
                     } else {
                         true
                     };
 
                     if before_ok && after_ok {
-                        for slot in &mut colors[i..i + kw_len] {
-                            if slot.is_none() {
-                                *slot = Some(color);
+                        if let Some(dst) = colors.get_mut(i..i + kw_len) {
+                            for slot in dst {
+                                if slot.is_none() {
+                                    *slot = Some(color);
+                                }
                             }
                         }
                         i += kw_len;
@@ -1933,22 +1992,27 @@ pub fn compute_row_syntax_highlights_with_rules(
     } else {
         let apply_keywords =
             |colors: &mut [Option<Color32>], keywords: &[&str], color: Color32| {
-                for kw in keywords {
-                    let kw_chars: Vec<char> = kw.chars().collect();
-                    let kw_len = kw_chars.len();
+                for &kw in keywords {
+                    let kw_len = kw.chars().count();
                     if kw_len == 0 || kw_len > len {
                         continue;
                     }
                     let mut i = 0;
                     while i + kw_len <= len {
-                        if lower_chars[i..i + kw_len] == kw_chars[..] {
-                            let before_ok = i == 0 || (!lower_chars[i - 1].is_ascii_alphanumeric() && lower_chars[i - 1] != '_');
-                            let after_ok = i + kw_len >= lower_chars.len()
-                                || (!lower_chars[i + kw_len].is_ascii_alphanumeric() && lower_chars[i + kw_len] != '_');
+                        let Some(slice) = chars.get(i..i + kw_len) else {
+                            break;
+                        };
+                        if slice_eq_keyword(slice, kw, false) {
+                            let before_ok = i == 0
+                                || chars.get(i - 1).is_some_and(|&c| is_word_boundary_char(c));
+                            let after_ok = i + kw_len >= len
+                                || chars.get(i + kw_len).is_some_and(|&c| is_word_boundary_char(c));
                             if before_ok && after_ok {
-                                for slot in &mut colors[i..i + kw_len] {
-                                    if slot.is_none() {
-                                        *slot = Some(color);
+                                if let Some(dst) = colors.get_mut(i..i + kw_len) {
+                                    for slot in dst {
+                                        if slot.is_none() {
+                                            *slot = Some(color);
+                                        }
                                     }
                                 }
                                 i += kw_len;
@@ -1977,18 +2041,23 @@ pub fn compute_row_syntax_highlights_with_rules(
         );
     }
 
-    // IPv4 tokens (e.g. 192.168.1.1)
+    // IPv4 tokens (e.g. 192.168.1.1) — zero-allocation scan directly on char slice
     let mut idx = 0;
     while idx < len {
-        if chars[idx].is_ascii_digit() {
+        if chars.get(idx).is_some_and(|c| c.is_ascii_digit()) {
             let start = idx;
-            while idx < len && (chars[idx].is_ascii_digit() || chars[idx] == '.') {
+            while idx < len
+                && chars
+                    .get(idx)
+                    .is_some_and(|c| c.is_ascii_digit() || *c == '.')
+            {
                 idx += 1;
             }
-            let token: String = chars[start..idx].iter().collect();
-            let parts: Vec<&str> = token.split('.').collect();
-            if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok()) {
-                for slot in &mut colors[start..idx] {
+            if let Some(slice) = chars.get(start..idx)
+                && is_ipv4_chars(slice)
+                && let Some(dst) = colors.get_mut(start..idx)
+            {
+                for slot in dst {
                     if slot.is_none() {
                         *slot = Some(Color32::from_rgb(80, 210, 245));
                     }
